@@ -112,6 +112,12 @@ fn builtin() -> Vec<Model> {
     };
     vec![
         m(
+            COHERE_REPO,
+            "cohere-transcribe-2.0-nano-Q4_K_M.gguf",
+            334_728_224,
+            "96685bb54510d43e6cd7c729d02931a232466721cc4de3cec5d5d4f3438bcf81",
+        ),
+        m(
             WHISPER_REPO,
             "ggml-large-v3-turbo-q5_0.bin",
             574_041_195,
@@ -122,12 +128,6 @@ fn builtin() -> Vec<Model> {
             "ggml-small-q5_1.bin",
             190_085_487,
             "ae85e4a935d7a567bd102fe55afc16bb595bdb618e11b2fc7591bc08120411bb",
-        ),
-        m(
-            COHERE_REPO,
-            "cohere-transcribe-2.0-nano-Q4_K_M.gguf",
-            334_728_224,
-            "96685bb54510d43e6cd7c729d02931a232466721cc4de3cec5d5d4f3438bcf81",
         ),
         m(
             VAD_REPO,
@@ -436,7 +436,7 @@ fn parse_tree(repo: &str, json: &serde_json::Value) -> Vec<Model> {
         .collect()
 }
 
-/// Successors of the default model.
+/// Successors of Whisper Large v3 Turbo.
 fn is_newer_generation(file: &str) -> bool {
     Regex::new(r"^ggml-large-v(\d+)-turbo-q5_0\.bin$")
         .unwrap()

@@ -60,8 +60,8 @@ corrections. Pick either one in the settings, under Models.
 
 | Voice model | Download | Notes |
 |---|---|---|
-| OpenAI Whisper Large v3 Turbo, Q5_0 compressed | 574 MB | Default |
-| Cohere Transcribe 2 Nano, Q4_K_M compressed | 335 MB | About twice as fast, and far faster without a graphics card. Knows 14 languages, and ignores the list of words to spell correctly |
+| Cohere Transcribe 2 Nano, Q4_K_M compressed | 335 MB | Default. Knows 14 languages: English, French, German, Italian, Spanish, Portuguese, Greek, Dutch, Polish, Chinese, Japanese, Korean, Vietnamese and Arabic. Ignores the list of words to spell correctly |
+| OpenAI Whisper Large v3 Turbo, Q5_0 compressed | 574 MB | For other languages, or names that need the list of words. About half as fast, and far slower without a graphics card |
 | OpenAI Whisper Small, Q5_1 compressed | 190 MB | Less accurate. For slow computers |
 
 | Text model | Download | Notes |
@@ -100,8 +100,8 @@ LocalWhisper finds out by itself what a file is for.
 
 If an edit comes back broken or far too short, the app drops it and uses simple rules instead.
 
-Names it keeps getting wrong go under "Names and words to spell correctly" in the settings, and fixed
-substitutions under "Always replace".
+Names it keeps getting wrong go under "Always replace" in the settings. With a Whisper model, you can
+also list them under "Names and words to spell correctly".
 
 ## Commands
 
