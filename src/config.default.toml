@@ -1,4 +1,4 @@
-# WhisperSTT settings. Run `./whisperstt reload` after editing this by hand.
+# LocalWhisper settings. Run `./localwhisper reload` after editing this by hand.
 
 [hotkey]
 # Hold to talk, release to insert. A quick tap locks recording on; tap again to finish.
@@ -10,7 +10,7 @@ tap_ms = 300
 escape_cancels = true
 
 [model]
-# The voice model: a file in models/. `whisperstt models` lists the known ones, which are
+# The voice model: a file in models/. `localwhisper models` lists the known ones, which are
 # downloaded when needed. Any other Whisper model for whisper.cpp works too.
 file = "ggml-large-v3-turbo-q5_0.bin"
 # Language code such as "en", "es", "de", or "auto" to detect it every time.
@@ -25,7 +25,7 @@ unload_after_minutes = 5
 use_gpu = true
 
 [audio]
-# Part of a microphone name from `whisperstt devices`. Empty = system default.
+# Part of a microphone name from `localwhisper devices`. Empty = system default.
 device = ""
 # Soft start/stop sounds.
 sounds = false
@@ -36,7 +36,7 @@ max_minutes = 15
 # Let a small local language model tidy each transcript and apply spoken corrections, such as
 # "meet at 2, actually scratch that, at 3". Nothing leaves this machine. English only.
 ai_editing = true
-# The text model that does it: a file in models/, see `whisperstt models`. Any GGUF chat model
+# The text model that does it: a file in models/, see `localwhisper models`. Any GGUF chat model
 # works. If it needs its own instructions, put them in a .txt file with the same name next to it.
 model = "utter-dictation-cleanup-qwen-q6_k.gguf"
 # Without AI editing: drop "um", "uh" and stuttered words with simple rules (English only).

@@ -1266,7 +1266,7 @@ void write_output_files() {
             }
 
             src << "const uint64_t " << name << "_len = " << data.size() << ";\n";
-            // WhisperSTT: only the name. build.rs packs the shaders into one compressed file.
+            // LocalWhisper: only the name. build.rs packs the shaders into one compressed file.
             src << "const unsigned char " << name << "_data[] = \"" << name << "\";\n\n";
         }
     }

@@ -161,7 +161,7 @@ fn play_blocking(cue: Cue) -> Result<()> {
     Ok(())
 }
 
-/// Read a WAV file as 16 kHz mono, for `whisperstt transcribe`.
+/// Read a WAV file as 16 kHz mono, for `localwhisper transcribe`.
 pub fn read_wav(path: &std::path::Path) -> Result<Vec<f32>> {
     let mut wav =
         hound::WavReader::open(path).with_context(|| format!("opening {}", path.display()))?;

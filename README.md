@@ -1,4 +1,4 @@
-# WhisperSTT
+# LocalWhisper
 
 Free, private voice typing for any window on Linux, written in Rust. Hold a key, speak, let go, and
 clean text appears where your cursor is. Speech recognition and AI editing both run on your own GPU.
@@ -7,7 +7,7 @@ Nothing you say leaves this machine.
 ## Use it
 
 ```
-./whisperstt
+./localwhisper
 ```
 
 | Do this | Result |
@@ -33,7 +33,7 @@ language, AI editing, sounds, start at login and so on. Changes apply at once.
 In the settings, click the dictation key and press the new one: any key, a combination like
 **Meta+E**, or a mouse button. Esc cancels, and left and right click are ignored.
 
-- If another program already uses the key, you are asked first. WhisperSTT only borrows it: the
+- If another program already uses the key, you are asked first. LocalWhisper only borrows it: the
   other program gets it back when you pick another key or quit.
 - A mouse button does nothing else while it is the dictation key. Button 5, for example, no longer
   goes forward in the browser until you pick another key or quit.
@@ -43,9 +43,9 @@ In the settings, click the dictation key and press the new one: any key, a combi
 
 | Path | What it is |
 |---|---|
-| `whisperstt` | The whole app, in one program |
+| `localwhisper` | The whole app, in one program |
 | `models/` | Speech and editing models |
-| `config.toml` | The same settings as text. Run `./whisperstt reload` after editing it by hand |
+| `config.toml` | The same settings as text. Run `./localwhisper reload` after editing it by hand |
 | `history.jsonl` | Your transcripts. Turn this off under `[history]` |
 
 Move or copy the folder anywhere. Only these live outside it: the optional autostart entry (turn it
@@ -72,7 +72,7 @@ corrections. Pick either one in the settings, under Speech and Text.
 | Utter Dictation Cleanup, Gemma 4 E2B, Q6_K | 3.3 GB | Larger and slower, not clearly better |
 
 A model that is missing is downloaded when you pick it. The app never looks for updates on its own,
-only when you press "Check now" in the settings or run `./whisperstt models check`. All downloads are
+only when you press "Check now" in the settings or run `./localwhisper models check`. All downloads are
 checksum-verified.
 
 The first time a model is used after an update of the app or the graphics driver, loading it takes
@@ -80,7 +80,7 @@ longer: about 15 seconds for the default text model and over a minute for the la
 
 ### Your own model
 
-Press **Add your own...** in the settings, run `./whisperstt models add FILE`, or copy the file into
+Press **Add your own...** in the settings, run `./localwhisper models add FILE`, or copy the file into
 `models/` yourself.
 
 - Voice: any Whisper model for whisper.cpp (`.bin`).
@@ -95,15 +95,15 @@ substitutions under "Always replace".
 
 ## Commands
 
-`./whisperstt --help` lists them all. The useful ones:
+`./localwhisper --help` lists them all. The useful ones:
 
 ```
-./whisperstt toggle                  # bind this to a key on desktops other than KDE
-./whisperstt settings                # open the settings window
-./whisperstt status
-./whisperstt last                    # print the last transcript
-./whisperstt simulate "some text"    # insert text as if you had said it
-./whisperstt transcribe file.wav     # 16 kHz WAV
+./localwhisper toggle                  # bind this to a key on desktops other than KDE
+./localwhisper settings                # open the settings window
+./localwhisper status
+./localwhisper last                    # print the last transcript
+./localwhisper simulate "some text"    # insert text as if you had said it
+./localwhisper transcribe file.wav     # 16 kHz WAV
 ```
 
 ## Build
@@ -143,11 +143,11 @@ For that last part the app runs as two processes of the same program: a tiny wat
 `hotkey` gets the dictation key from KDE. `settings` is the settings window (`look` is its style,
 `capture` records a new key, `pick` asks for a file), a third process that only exists while the window is open.
 
-Two libraries in `vendor/` are copies with small changes, each marked "WhisperSTT":
+Two libraries in `vendor/` are copies with small changes, each marked "LocalWhisper":
 
 - `llama-cpp-sys-2` has only the CPU and Vulkan code, and stores its GPU programs compressed. They
   would otherwise take up 37 MB of the program. They are also kept ready-made in `shaders/`, because
   compiling them takes most of the build. If you change their source, they are compiled again, which
-  needs `glslc`; `WHISPERSTT_SAVE_SHADERS=1 ./build.sh` then stores the new ones.
+  needs `glslc`; `LOCALWHISPER_SAVE_SHADERS=1 ./build.sh` then stores the new ones.
 - `whisper-rs-sys` uses the ggml library from llama.cpp instead of its own, because one program can
   only hold one copy.

@@ -64,11 +64,11 @@ impl ksni::Tray for Tray {
     const MENU_ON_ACTIVATE: bool = true;
 
     fn id(&self) -> String {
-        "whisperstt".into()
+        "localwhisper".into()
     }
 
     fn title(&self) -> String {
-        "WhisperSTT".into()
+        "LocalWhisper".into()
     }
 
     /// Several sizes, so that the panel never has to scale one.
@@ -105,7 +105,7 @@ impl ksni::Tray for Tray {
             None => format!("Hold {} and speak", v.hotkey),
         };
         ksni::ToolTip {
-            title: "WhisperSTT".into(),
+            title: "LocalWhisper".into(),
             description,
             ..Default::default()
         }

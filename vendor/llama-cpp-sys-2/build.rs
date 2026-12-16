@@ -469,9 +469,9 @@ fn is_hidden(e: &DirEntry) -> bool {
         .unwrap_or_default()
 }
 
-/// WhisperSTT: compiling the GPU programs takes minutes of processor time and gives the same result
+/// LocalWhisper: compiling the GPU programs takes minutes of processor time and gives the same result
 /// on every machine, so it is kept in `shaders/`. If their source has changed since, they are
-/// compiled again; with WHISPERSTT_SAVE_SHADERS set, the result also replaces what is in `shaders/`.
+/// compiled again; with LOCALWHISPER_SAVE_SHADERS set, the result also replaces what is in `shaders/`.
 struct Shaders {
     saved: PathBuf,
     source_sum: String,
@@ -479,7 +479,7 @@ struct Shaders {
 
 impl Shaders {
     fn new() -> Self {
-        println!("cargo:rerun-if-env-changed=WHISPERSTT_SAVE_SHADERS");
+        println!("cargo:rerun-if-env-changed=LOCALWHISPER_SAVE_SHADERS");
         println!("cargo:rerun-if-changed=shaders");
         let root = PathBuf::from(env::var("CARGO_MANIFEST_DIR").unwrap());
         let source = root.join("llama.cpp/ggml/src/ggml-vulkan/vulkan-shaders");
@@ -503,7 +503,7 @@ impl Shaders {
     }
 
     fn usable(&self) -> bool {
-        env::var_os("WHISPERSTT_SAVE_SHADERS").is_none()
+        env::var_os("LOCALWHISPER_SAVE_SHADERS").is_none()
             && std::fs::read_to_string(self.saved.join("source.sum"))
                 .is_ok_and(|sum| sum.trim() == self.source_sum)
     }
@@ -517,7 +517,7 @@ impl Shaders {
         }
         let built = out_dir.join("build/ggml/src/ggml-vulkan");
         std::fs::write(&target, pack(&built.join("vulkan-shaders.spv"))).unwrap();
-        if env::var_os("WHISPERSTT_SAVE_SHADERS").is_none() {
+        if env::var_os("LOCALWHISPER_SAVE_SHADERS").is_none() {
             return;
         }
         std::fs::create_dir_all(&self.saved).unwrap();
@@ -1341,11 +1341,11 @@ fn main() {
         .very_verbose(std::env::var("CMAKE_VERBOSE").is_ok()) // Not verbose by default
         .always_configure(false);
 
-    // WhisperSTT: compile the libraries side by side instead of one after the other.
+    // LocalWhisper: compile the libraries side by side instead of one after the other.
     config.define("CMAKE_OPTIMIZE_DEPENDENCIES", "ON");
     let shaders = Shaders::new();
     if shaders.usable() {
-        config.define("WHISPERSTT_SHADERS", &shaders.saved);
+        config.define("LOCALWHISPER_SHADERS", &shaders.saved);
     }
     let build_dir = config.build();
     shaders.finish(&out_dir);

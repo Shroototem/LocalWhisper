@@ -10,7 +10,7 @@ use std::io::{BufRead, BufReader};
 use std::path::PathBuf;
 
 fn main() {
-    // WhisperSTT: whisper.cpp and llama.cpp each bundle ggml, and one program can only hold one
+    // LocalWhisper: whisper.cpp and llama.cpp each bundle ggml, and one program can only hold one
     // copy. llama-cpp-sys-2 builds it; this crate uses that copy instead of its own.
     let shared = PathBuf::from(env::var("DEP_LLAMA_ROOT").expect("llama-cpp-sys-2 was built first"));
     let target = env::var("TARGET").unwrap();

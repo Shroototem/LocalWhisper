@@ -2188,6 +2188,44 @@ dependencies = [
 ]
 
 [[package]]
+name = "localwhisper"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "cc",
+ "clap",
+ "cpal",
+ "eframe",
+ "evdev",
+ "hound",
+ "ksni",
+ "libc",
+ "llama-cpp-2",
+ "llama-cpp-sys-2",
+ "minijinja",
+ "minijinja-contrib",
+ "raw-window-handle",
+ "regex",
+ "rustls",
+ "serde",
+ "serde_json",
+ "sha2",
+ "signal-hook",
+ "smithay-client-toolkit 0.21.1",
+ "tiny-skia",
+ "toml",
+ "toml_edit",
+ "ureq",
+ "wayland-backend",
+ "wayland-client",
+ "wayland-protocols",
+ "whisper-rs",
+ "wl-clipboard-rs",
+ "xkbcommon",
+ "zbus",
+]
+
+[[package]]
 name = "lock_api"
 version = "0.4.14"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4525,44 +4563,6 @@ dependencies = [
  "fs_extra",
  "llama-cpp-sys-2",
  "semver",
-]
-
-[[package]]
-name = "whisperstt"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "cc",
- "clap",
- "cpal",
- "eframe",
- "evdev",
- "hound",
- "ksni",
- "libc",
- "llama-cpp-2",
- "llama-cpp-sys-2",
- "minijinja",
- "minijinja-contrib",
- "raw-window-handle",
- "regex",
- "rustls",
- "serde",
- "serde_json",
- "sha2",
- "signal-hook",
- "smithay-client-toolkit 0.21.1",
- "tiny-skia",
- "toml",
- "toml_edit",
- "ureq",
- "wayland-backend",
- "wayland-client",
- "wayland-protocols",
- "whisper-rs",
- "wl-clipboard-rs",
- "xkbcommon",
- "zbus",
 ]
 
 [[package]]

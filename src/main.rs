@@ -114,7 +114,7 @@ fn run() -> Result<()> {
         // Started at login there is no terminal to read an error from.
         return config::load()
             .and_then(daemon::run)
-            .inspect_err(|e| daemon::notify("WhisperSTT did not start", &format!("{e:#}")));
+            .inspect_err(|e| daemon::notify("LocalWhisper did not start", &format!("{e:#}")));
     };
     match command {
         Command::Toggle => tell("toggle"),
@@ -149,9 +149,9 @@ fn run() -> Result<()> {
             autostart::set(state == "on")?;
             match autostart::enabled() {
                 true => println!(
-                    "WhisperSTT will start at login (turn it on again if you move the folder)"
+                    "LocalWhisper will start at login (turn it on again if you move the folder)"
                 ),
-                false => println!("WhisperSTT will not start at login"),
+                false => println!("LocalWhisper will not start at login"),
             }
             Ok(())
         }
@@ -212,7 +212,7 @@ fn model_command(action: Option<ModelCommand>) -> Result<()> {
             }
             for m in &found.new {
                 println!(
-                    "new model: {} (whisperstt models use {})",
+                    "new model: {} (localwhisper models use {})",
                     m.label(),
                     m.file
                 );

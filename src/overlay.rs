@@ -166,7 +166,7 @@ impl App {
             &self.qh,
             surface,
             Layer::Overlay,
-            Some("whisperstt"),
+            Some("localwhisper"),
             None,
         );
         layer.set_anchor(Anchor::BOTTOM);

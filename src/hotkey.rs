@@ -1,6 +1,6 @@
 //! Global shortcuts through KDE's own shortcut service. It reports both press and release, needs
 //! no root, and lists the shortcut in System Settings. Other desktops can bind
-//! `whisperstt toggle` in their keyboard settings instead.
+//! `localwhisper toggle` in their keyboard settings instead.
 //!
 //! KDE has no shortcuts for mouse buttons, but it can turn a button into a key. The dictation
 //! button becomes F19, and F19 the shortcut. That, and any shortcut taken over from another
@@ -14,14 +14,14 @@ use std::process::Command;
 use zbus::blocking::{Connection, MessageIterator, Proxy, fdo::DBusProxy};
 
 const SERVICE: &str = "org.kde.kglobalaccel";
-const COMPONENT: &str = "whisperstt";
+const COMPONENT: &str = "localwhisper";
 const DICTATE: [&str; 4] = [
     COMPONENT,
     "dictate",
-    "WhisperSTT",
+    "LocalWhisper",
     "Dictate (hold, or tap to lock)",
 ];
-const CANCEL: [&str; 4] = [COMPONENT, "cancel", "WhisperSTT", "Cancel dictation"];
+const CANCEL: [&str; 4] = [COMPONENT, "cancel", "LocalWhisper", "Cancel dictation"];
 /// KGlobalAccel flags: the shortcut is live, and this call overrides any remembered key.
 const PRESENT: u32 = 2;
 const NO_AUTOLOADING: u32 = 4;
@@ -69,7 +69,7 @@ impl Hotkeys {
         keys::parse(key)?;
         let conn = Connection::session()?;
         if !DBusProxy::new(&conn)?.name_has_owner(SERVICE.try_into()?)? {
-            bail!("no KDE shortcut service here; bind a key to `whisperstt toggle` yourself");
+            bail!("no KDE shortcut service here; bind a key to `localwhisper toggle` yourself");
         }
         let accel = Proxy::new(&conn, SERVICE, "/kglobalaccel", "org.kde.KGlobalAccel")?;
         let this = Self { accel };

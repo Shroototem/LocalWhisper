@@ -16,7 +16,7 @@ pub fn file(title: &str, kind: &str, pattern: &str) -> Result<Option<PathBuf>> {
     let conn = Connection::session()?;
     let name = conn.unique_name().context("no bus name")?;
     let sender = name.trim_start_matches(':').replace('.', "_");
-    let token = format!("whisperstt{}", std::process::id());
+    let token = format!("localwhisper{}", std::process::id());
     // The answer arrives as a signal, so listen before asking.
     let request = format!("{PATH}/request/{sender}/{token}");
     let request = Proxy::new(&conn, PORTAL, request, "org.freedesktop.portal.Request")?;

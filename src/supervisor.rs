@@ -9,7 +9,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicI32, Ordering};
 use std::time::{Duration, Instant};
 
-const CHILD: &str = "WHISPERSTT_CHILD";
+const CHILD: &str = "LOCALWHISPER_CHILD";
 const MAX_CRASHES: usize = 3;
 const CRASH_WINDOW: Duration = Duration::from_secs(60);
 
@@ -65,11 +65,14 @@ pub fn run() -> Result<i32> {
         crashes.push(Instant::now());
         if crashes.len() >= MAX_CRASHES {
             daemon::notify(
-                "WhisperSTT keeps crashing",
+                "LocalWhisper keeps crashing",
                 &format!("It has been stopped ({status})."),
             );
             return Ok(1);
         }
-        daemon::notify("WhisperSTT crashed and was restarted", &status.to_string());
+        daemon::notify(
+            "LocalWhisper crashed and was restarted",
+            &status.to_string(),
+        );
     }
 }

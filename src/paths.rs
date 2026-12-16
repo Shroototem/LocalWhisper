@@ -2,10 +2,10 @@
 
 use std::path::PathBuf;
 
-/// `$WHISPERSTT_HOME`, else the nearest folder above the executable that contains `models/`,
+/// `$LOCALWHISPER_HOME`, else the nearest folder above the executable that contains `models/`,
 /// else the executable's own folder.
 pub fn root() -> PathBuf {
-    if let Some(home) = std::env::var_os("WHISPERSTT_HOME") {
+    if let Some(home) = std::env::var_os("LOCALWHISPER_HOME") {
         return home.into();
     }
     let exe = std::env::current_exe()
@@ -40,5 +40,5 @@ pub fn socket() -> PathBuf {
     std::env::var_os("XDG_RUNTIME_DIR")
         .map(PathBuf::from)
         .unwrap_or_else(std::env::temp_dir)
-        .join("whisperstt.sock")
+        .join("localwhisper.sock")
 }

@@ -1,4 +1,4 @@
-//! WhisperSTT's own icon: a W drawn as a sound wave.
+//! LocalWhisper's own icon: a W drawn as a sound wave.
 
 use tiny_skia::{
     Color, FillRule, GradientStop, LinearGradient, Paint, Path, PathBuilder, Pixmap, Point, Shader,

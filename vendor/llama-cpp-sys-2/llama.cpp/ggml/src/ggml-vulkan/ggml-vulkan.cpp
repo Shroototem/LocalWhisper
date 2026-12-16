@@ -574,8 +574,8 @@ static bool ggml_vk_roll_bk_loop(const uint32_t * code, size_t word_count, std::
     return true;
 }
 
-// WhisperSTT: the shaders are stored compressed, see src/shaders.rs. Their data is just a name.
-extern "C" bool whisperstt_shader(const char * name, void * out, size_t size);
+// LocalWhisper: the shaders are stored compressed, see src/shaders.rs. Their data is just a name.
+extern "C" bool localwhisper_shader(const char * name, void * out, size_t size);
 
 static void ggml_vk_create_pipeline_func(vk_device& device, vk_pipeline& pipeline, size_t spv_size, const void* spv_data, const std::string entrypoint,
                                          uint32_t parameter_count, std::array<uint32_t, 3> wg_denoms, std::vector<uint32_t> specialization_constants,
@@ -588,7 +588,7 @@ static void ggml_vk_create_pipeline_func(vk_device& device, vk_pipeline& pipelin
     GGML_ASSERT(wg_denoms[0] > 0 && wg_denoms[1] > 0 && wg_denoms[2] > 0); // NOLINT
 
     std::vector<uint32_t> unpacked(spv_size / sizeof(uint32_t));
-    GGML_ASSERT(whisperstt_shader(static_cast<const char *>(spv_data), unpacked.data(), spv_size));
+    GGML_ASSERT(localwhisper_shader(static_cast<const char *>(spv_data), unpacked.data(), spv_size));
     spv_data = unpacked.data();
 
     vk::ShaderModuleCreateInfo shader_module_create_info({}, spv_size, reinterpret_cast<const uint32_t *>(spv_data));

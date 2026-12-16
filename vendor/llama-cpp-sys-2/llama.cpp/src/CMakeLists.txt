@@ -50,7 +50,7 @@ add_library(llama
             ${LLAMA_MODELS_SOURCES}
             )
 
-# WhisperSTT: the hot loops are in ggml, so the rest can be small.
+# LocalWhisper: the hot loops are in ggml, so the rest can be small.
 target_compile_options(llama PRIVATE -Os)
 
 set_target_properties(llama PROPERTIES

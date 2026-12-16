@@ -1,4 +1,4 @@
-//! WhisperSTT: the GPU programs, compressed from 44 MB to about 6 MB.
+//! LocalWhisper: the GPU programs, compressed from 44 MB to about 6 MB.
 
 use std::collections::HashMap;
 use std::ffi::{c_char, c_void, CStr};
@@ -42,7 +42,7 @@ fn unpack() -> Option<Shaders> {
 /// # Safety
 /// `name` must be a C string and `out` must have room for `size` bytes.
 #[no_mangle]
-pub unsafe extern "C" fn whisperstt_shader(
+pub unsafe extern "C" fn localwhisper_shader(
     name: *const c_char,
     out: *mut c_void,
     size: usize,

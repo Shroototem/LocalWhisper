@@ -6,8 +6,8 @@ if (POLICY CMP0147)
     cmake_policy(SET CMP0147 NEW)
 endif()
 
-# WhisperSTT: with WHISPERSTT_SHADERS, use the shaders compiled earlier. See build.rs.
-if (WHISPERSTT_SHADERS)
+# LocalWhisper: with LOCALWHISPER_SHADERS, use the shaders compiled earlier. See build.rs.
+if (LOCALWHISPER_SHADERS)
     find_package(Vulkan REQUIRED)
 else()
     find_package(Vulkan COMPONENTS glslc REQUIRED)
@@ -75,7 +75,7 @@ if (Vulkan_FOUND)
                              ggml-vulkan-debug.cpp
                             )
 
-    # WhisperSTT: this only drives the GPU, so it can be small.
+    # LocalWhisper: this only drives the GPU, so it can be small.
     target_compile_options(ggml-vulkan PRIVATE -Os)
 
     # hide symbols, so dlclosed duplicate copies cannot interpose them
@@ -85,7 +85,7 @@ if (Vulkan_FOUND)
 
     set(VULKAN_SHADER_GEN_CMAKE_ARGS "")
 
-    if (NOT WHISPERSTT_SHADERS)
+    if (NOT LOCALWHISPER_SHADERS)
     file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/shaders.cmake" "")
 
     # Test all shader extensions
@@ -172,10 +172,10 @@ if (Vulkan_FOUND)
         target_link_libraries(ggml-vulkan PRIVATE ggml-cpu)
     endif()
 
-    if (WHISPERSTT_SHADERS)
-        include("${WHISPERSTT_SHADERS}/shaders.cmake")
-        target_include_directories(ggml-vulkan PRIVATE "${WHISPERSTT_SHADERS}")
-        target_sources(ggml-vulkan PRIVATE "${WHISPERSTT_SHADERS}/shaders.cpp")
+    if (LOCALWHISPER_SHADERS)
+        include("${LOCALWHISPER_SHADERS}/shaders.cmake")
+        target_include_directories(ggml-vulkan PRIVATE "${LOCALWHISPER_SHADERS}")
+        target_sources(ggml-vulkan PRIVATE "${LOCALWHISPER_SHADERS}/shaders.cpp")
         return()
     endif()
 

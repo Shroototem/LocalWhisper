@@ -350,7 +350,7 @@ pub fn transcribe_file(cfg: &Config, audio: &[f32]) -> Result<(String, String)> 
     for file in [VAD_FILE, &cfg.model.file] {
         anyhow::ensure!(
             models::find(file)?.installed(),
-            "{file} is missing; get it with `whisperstt models use {}`",
+            "{file} is missing; get it with `localwhisper models use {}`",
             cfg.model.file
         );
     }

@@ -9,7 +9,7 @@ fn entry_path() -> Result<PathBuf> {
         .map(PathBuf::from)
         .or_else(|| std::env::home_dir().map(|h| h.join(".config")))
         .context("no home folder")?;
-    Ok(config.join("autostart/whisperstt.desktop"))
+    Ok(config.join("autostart/localwhisper.desktop"))
 }
 
 fn program() -> Result<String> {
@@ -24,7 +24,7 @@ fn entry(program: &str) -> Result<String> {
         bail!("the folder name contains characters that autostart entries cannot hold");
     }
     Ok(format!(
-        "[Desktop Entry]\nType=Application\nName=WhisperSTT\nComment=Private voice typing\n\
+        "[Desktop Entry]\nType=Application\nName=LocalWhisper\nComment=Private voice typing\n\
          Exec=\"{program}\"\nIcon=audio-input-microphone\nTerminal=false\n"
     ))
 }

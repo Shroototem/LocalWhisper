@@ -786,7 +786,7 @@ fn may_take(key: &str) -> bool {
 fn listen() -> Result<UnixListener> {
     let path = paths::socket();
     if UnixStream::connect(&path).is_ok() {
-        bail!("WhisperSTT is already running");
+        bail!("LocalWhisper is already running");
     }
     let _ = std::fs::remove_file(&path);
     UnixListener::bind(&path).with_context(|| format!("opening {}", path.display()))
@@ -815,7 +815,7 @@ fn serve(listener: UnixListener, tx: Sender<Event>) {
 /// Send one command to the running app.
 pub fn send(command: &str) -> Result<String> {
     let mut stream = UnixStream::connect(paths::socket())
-        .context("WhisperSTT is not running; start it with `whisperstt`")?;
+        .context("LocalWhisper is not running; start it with `localwhisper`")?;
     writeln!(stream, "{command}")?;
     let mut answer = String::new();
     std::io::Read::read_to_string(&mut stream, &mut answer)?;
@@ -839,7 +839,7 @@ pub fn notify(title: &str, body: &str) {
             Some("org.freedesktop.Notifications"),
             "Notify",
             &(
-                "WhisperSTT",
+                "LocalWhisper",
                 0u32,
                 "audio-input-microphone",
                 title,

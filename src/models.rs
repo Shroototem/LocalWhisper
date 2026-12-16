@@ -212,7 +212,7 @@ pub fn find(file: &str) -> Result<Model> {
     let mut known = choices().into_iter().chain(catalog());
     known
         .find(|m| m.file == file)
-        .ok_or_else(|| anyhow!("unknown model \"{file}\". See `whisperstt models`"))
+        .ok_or_else(|| anyhow!("unknown model \"{file}\". See `localwhisper models`"))
 }
 
 /// Copy a model of the user's own into the folder, so that it stays portable.
@@ -254,7 +254,7 @@ fn agent() -> ureq::Agent {
     ureq::Agent::config_builder()
         .timeout_connect(Some(Duration::from_secs(15)))
         .timeout_recv_response(Some(Duration::from_secs(30)))
-        .user_agent("whisperstt")
+        .user_agent("localwhisper")
         .build()
         .into()
 }

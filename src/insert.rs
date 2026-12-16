@@ -28,7 +28,7 @@ impl Inserter {
                 let keys = parse_keys(&cfg.paste_keys)?;
                 let device = VirtualDevice::builder()
                     .and_then(|b| {
-                        b.name("WhisperSTT virtual keyboard")
+                        b.name("LocalWhisper virtual keyboard")
                             .with_keys(
                                 &keys
                                     .iter()

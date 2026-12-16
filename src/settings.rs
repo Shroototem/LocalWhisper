@@ -24,13 +24,13 @@ pub fn run() -> Result<()> {
     let state = fetch()?;
     let options = eframe::NativeOptions {
         viewport: ViewportBuilder::default()
-            .with_app_id("whisperstt")
+            .with_app_id("localwhisper")
             .with_inner_size(SIZE)
             .with_min_inner_size([620.0, 380.0]),
         ..Default::default()
     };
     eframe::run_native(
-        "WhisperSTT settings",
+        "LocalWhisper settings",
         options,
         Box::new(|cc| {
             let palette = look::apply(&cc.egui_ctx);
@@ -230,7 +230,7 @@ impl eframe::App for App {
                 ui.add_space(6.0);
                 ui.horizontal(|ui| {
                     ui.add_space(12.0);
-                    ui.label(RichText::new("WhisperSTT").size(16.0));
+                    ui.label(RichText::new("LocalWhisper").size(16.0));
                 });
                 ui.add_space(10.0);
                 for (page, name) in [
@@ -303,7 +303,7 @@ impl App {
             card.row("Dictation key", hint, |ui| self.key_button(ui));
             if let Recording::Taken { key, holder } = &self.recording {
                 let question = format!("{} belongs to {holder}", keys::label(key).join(" + "));
-                let hint = "It gets the key back when WhisperSTT quits.";
+                let hint = "It gets the key back when LocalWhisper quits.";
                 let mut answer = None;
                 card.row(&question, hint, |ui| {
                     let take = Button::new(RichText::new("Use it here").color(p.on_accent));

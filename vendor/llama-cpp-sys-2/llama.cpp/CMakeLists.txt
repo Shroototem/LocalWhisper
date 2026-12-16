@@ -234,7 +234,7 @@ add_subdirectory(src)
 # utils, programs, examples and tests
 #
 
-# WhisperSTT: not needed without common and mtmd.
+# LocalWhisper: not needed without common and mtmd.
 # add_subdirectory(vendor)
 
 if (LLAMA_BUILD_COMMON)

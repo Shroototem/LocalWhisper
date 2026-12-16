@@ -1,6 +1,6 @@
 /target
 /models
-/whisperstt
+/localwhisper
 /config.toml
 /borrowed.json
 /history.jsonl
