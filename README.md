@@ -61,22 +61,18 @@ corrections. Pick either one in the settings, under Models.
 | Voice model | Download | Notes |
 |---|---|---|
 | OpenAI Whisper Large v3 Turbo, Q5_0 compressed | 574 MB | Default |
-| OpenAI Whisper Large v3 Turbo | 1.6 GB | A little more accurate |
-| OpenAI Whisper Large v3, Q5_0 compressed | 1.1 GB | Slower. Can translate into English |
-| OpenAI Whisper Large v3 | 3.1 GB | Slowest. Can translate into English |
-| OpenAI Whisper Small, Q5_1 compressed | 190 MB | Less accurate. For slow computers |
+| OpenAI Whisper Small, Q5_1 compressed | 190 MB | Less accurate. For slow computers, and for translating into English |
 
 | Text model | Download | Notes |
 |---|---|---|
 | Utter Dictation Cleanup, Qwen3 1.7B, Q6_K | 1.4 GB | Default |
-| Utter Dictation Cleanup, Gemma 4 E2B, Q6_K | 3.3 GB | Larger and slower, not clearly better |
 
 A model that is missing is downloaded when you pick it. The app never looks for updates on its own,
 only when you press "Check now" in the settings or run `./localwhisper models check`. All downloads are
 checksum-verified.
 
 The first time a model is used after an update of the app or the graphics driver, loading it takes
-longer: about 15 seconds for the default text model and over a minute for the large one.
+longer: about 15 seconds for the text model.
 
 ### Your own model
 

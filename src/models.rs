@@ -61,7 +61,6 @@ impl Model {
             EDITOR_REPO => stem
                 .replace("utter-dictation-cleanup-", "Utter Dictation Cleanup, ")
                 .replace("qwen-", "Qwen3 1.7B, ")
-                .replace("gemma-", "Gemma 4 E2B, ")
                 .replace("q6_k", "Q6_K"),
             _ => stem.into(),
         };
@@ -114,24 +113,6 @@ fn builtin() -> Vec<Model> {
         ),
         m(
             WHISPER_REPO,
-            "ggml-large-v3-turbo.bin",
-            1_624_555_275,
-            "1fc70f774d38eb169993ac391eea357ef47c88757ef72ee5943879b7e8e2bc69",
-        ),
-        m(
-            WHISPER_REPO,
-            "ggml-large-v3-q5_0.bin",
-            1_081_140_203,
-            "d75795ecff3f83b5faa89d1900604ad8c780abd5739fae406de19f23ecd98ad1",
-        ),
-        m(
-            WHISPER_REPO,
-            "ggml-large-v3.bin",
-            3_095_033_483,
-            "64d182b440b98d5203c4f9bd541544d84c605196c4f7b845dfa11fb23594d1e2",
-        ),
-        m(
-            WHISPER_REPO,
             "ggml-small-q5_1.bin",
             190_085_487,
             "ae85e4a935d7a567bd102fe55afc16bb595bdb618e11b2fc7591bc08120411bb",
@@ -147,12 +128,6 @@ fn builtin() -> Vec<Model> {
             "utter-dictation-cleanup-qwen-q6_k.gguf",
             1_417_754_272,
             "be8d99f4659337227885b1708d4a0f0a64f634ca061fe8e2d445ffe49c3b1b0d",
-        ),
-        m(
-            EDITOR_REPO,
-            "utter-dictation-cleanup-gemma-q6_k.gguf",
-            3_256_753_824,
-            "9a61e4ef58a8effbf4a1ee93dee65fcb5ebcf9c364dc5359ebd9266c70bba14a",
         ),
     ]
 }
@@ -171,7 +146,9 @@ fn catalog() -> Vec<Model> {
     for model in found.into_iter().filter(|m| is_plain_name(&m.file)) {
         match all.iter_mut().find(|m| m.file == model.file) {
             Some(old) => *old = model,
-            None => all.push(model),
+            None if is_newer_generation(&model.file) => all.push(model),
+            // An earlier version of the app offered more models.
+            None => {}
         }
     }
     all
@@ -412,9 +389,9 @@ fn parse_tree(repo: &str, json: &serde_json::Value) -> Vec<Model> {
         .collect()
 }
 
-/// Large models beyond v3, in full or 5-bit compressed form.
+/// Successors of the default model.
 fn is_newer_generation(file: &str) -> bool {
-    Regex::new(r"^ggml-large-v(\d+)(-turbo)?(-q5_0)?\.bin$")
+    Regex::new(r"^ggml-large-v(\d+)-turbo-q5_0\.bin$")
         .unwrap()
         .captures(file)
         .and_then(|c| c[1].parse::<u32>().ok())
