@@ -19,7 +19,9 @@ language = "en"
 translate = false
 # Names and jargon the model should spell correctly.
 vocabulary = []
-# Unload the voice and the text model after this many idle minutes. They reload while you speak.
+# false = load the voice and the text model for every dictation, and unload them right after it.
+keep_loaded = true
+# With keep_loaded: unload them after this many idle minutes. They reload while you speak.
 # 0 = never.
 unload_after_minutes = 5
 use_gpu = true

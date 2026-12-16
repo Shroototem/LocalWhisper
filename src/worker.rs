@@ -16,8 +16,12 @@ use std::time::{Duration, Instant};
 const UNDO_WINDOW: Duration = Duration::from_secs(60);
 
 pub enum Job {
-    /// Load the models if they are not loaded, because speech is on its way.
-    Warm,
+    /// The app has started: load the models, unless they are only wanted for each dictation.
+    Start,
+    /// Speech is on its way: load the models and keep them until `Transcribe` or `Nothing`.
+    Listen,
+    /// No speech after all.
+    Nothing,
     Transcribe(Vec<f32>),
     /// Handle text as if it had just been heard, to try out spoken commands.
     Simulate(String),
@@ -113,6 +117,8 @@ struct State {
     keys: KeyState,
     engine: Option<Engine>,
     editor: Option<Editor>,
+    /// Between `Listen` and the end of that recording.
+    listening: bool,
     /// The text model did not load. It is not tried again on every dictation.
     editor_failed: bool,
     /// Why, until that has been reported.
@@ -130,6 +136,7 @@ impl State {
             keys,
             engine: None,
             editor: None,
+            listening: false,
             editor_failed: false,
             trouble: None,
             inserter,
@@ -142,17 +149,25 @@ impl State {
             if let Some(why) = self.trouble.take() {
                 report(Report::NoEditor(why));
             }
+            let loaded = self.engine.is_some() || self.editor.is_some();
             let idle = match self.cfg.model.unload_after_minutes {
+                _ if self.listening || !loaded => Duration::MAX,
+                // Only if no other work is waiting.
+                _ if !self.cfg.model.keep_loaded => Duration::ZERO,
                 0 => Duration::MAX,
                 m => Duration::from_secs(m.saturating_mul(60)),
             };
             match rx.recv_timeout(idle) {
-                Ok(Job::Warm) => {
+                Ok(Job::Start) if !self.cfg.model.keep_loaded => {}
+                Ok(Job::Nothing) => self.listening = false,
+                Ok(job @ (Job::Start | Job::Listen)) => {
+                    self.listening = matches!(job, Job::Listen);
                     if let Err(e) = self.warm() {
                         report(Report::Job(Outcome::Failed(format!("{e:#}"))));
                     }
                 }
                 Ok(Job::Transcribe(audio)) => {
+                    self.listening = false;
                     let outcome = self
                         .dictate(&audio)
                         .unwrap_or_else(|e| Outcome::Failed(format!("{e:#}")));
@@ -193,15 +208,12 @@ impl State {
 
     /// Give back the memory of both models. The next dictation loads them again.
     fn unload(&mut self) {
-        if self.engine.is_none() && self.editor.is_none() {
-            return;
-        }
         self.engine = None;
         self.editor = None;
         llama_cpp_sys_2::shaders::free();
         // Otherwise the C library keeps much of it for later use.
         unsafe { libc::malloc_trim(0) };
-        eprintln!("idle: unloaded the voice and text models");
+        eprintln!("unloaded the voice and text models");
     }
 
     fn configure(&mut self, mut cfg: Config) {

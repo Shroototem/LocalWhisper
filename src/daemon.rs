@@ -167,7 +167,7 @@ pub fn run(cfg: Config) -> Result<()> {
     });
     daemon.fetch_missing();
     if daemon.can_transcribe() {
-        daemon.worker.send(Job::Warm);
+        daemon.worker.send(Job::Start);
     }
     eprintln!("ready: hold {} and speak", daemon.cfg.hotkey.key);
     daemon.run(rx);
@@ -293,7 +293,7 @@ impl Daemon {
                     Show::Recording
                 });
                 self.cue(Cue::Start);
-                self.worker.send(Job::Warm);
+                self.worker.send(Job::Listen);
                 self.grab_escape(true);
             }
             Err(e) => {
@@ -312,6 +312,7 @@ impl Daemon {
         let audio = r.recorder.finish();
         self.cue(Cue::Stop);
         if audio.len() < audio::RATE as usize / 4 {
+            self.worker.send(Job::Nothing);
             self.settle();
             return;
         }
@@ -324,6 +325,7 @@ impl Daemon {
         if let Some(r) = self.recording.take() {
             self.grab_escape(false);
             r.recorder.stop();
+            self.worker.send(Job::Nothing);
             self.cue(Cue::Cancel);
             self.settle();
         }

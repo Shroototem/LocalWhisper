@@ -56,7 +56,7 @@ back even after a crash.
 ## Models
 
 The voice model turns speech into text. The text model then tidies that text and applies spoken
-corrections. Pick either one in the settings, under Speech and Text.
+corrections. Pick either one in the settings, under Models.
 
 | Voice model | Download | Notes |
 |---|---|---|

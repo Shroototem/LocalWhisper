@@ -17,7 +17,7 @@ use std::sync::{Arc, Mutex};
 use std::thread::Thread;
 use std::time::{Duration, Instant};
 
-const SIZE: [f32; 2] = [800.0, 560.0];
+const SIZE: [f32; 2] = [800.0, 690.0];
 const FIELD: f32 = 230.0;
 
 pub fn run() -> Result<()> {
@@ -50,9 +50,8 @@ type News = Arc<Mutex<Option<(u64, State)>>>;
 #[derive(Clone, Copy, PartialEq)]
 enum Page {
     General,
-    Speech,
+    Models,
     Text,
-    Advanced,
 }
 
 /// Setting a new dictation key by pressing it.
@@ -235,9 +234,8 @@ impl eframe::App for App {
                 ui.add_space(10.0);
                 for (page, name) in [
                     (Page::General, "General"),
-                    (Page::Speech, "Speech"),
+                    (Page::Models, "Models"),
                     (Page::Text, "Text"),
-                    (Page::Advanced, "Advanced"),
                 ] {
                     if look::tab(ui, p, name, self.page == page) {
                         self.page = page;
@@ -253,9 +251,8 @@ impl eframe::App for App {
             area.id_salt(self.page as u8)
                 .show(ui, |ui| match self.page {
                     Page::General => self.general(ui),
-                    Page::Speech => self.speech(ui),
+                    Page::Models => self.models(ui),
                     Page::Text => self.text(ui),
-                    Page::Advanced => self.advanced(ui),
                 });
         });
         self.commit_when_settled(ui.ctx());
@@ -331,6 +328,16 @@ impl App {
             if locks != (key.tap_ms > 0) {
                 key.tap_ms = if locks { 300 } else { 0 };
             }
+            if locks {
+                card.row(
+                    "Length of a quick tap",
+                    "Anything longer is a hold.",
+                    |ui| {
+                        let length = DragValue::new(&mut key.tap_ms);
+                        ui.add(length.range(50..=2000).suffix(" ms"));
+                    },
+                );
+            }
             card.switch(
                 "Esc cancels",
                 "Throws the recording away.",
@@ -353,6 +360,10 @@ impl App {
                     }
                 });
             });
+            let minutes = &mut self.draft.audio.max_minutes;
+            card.row("Longest recording", "In case you forget to stop.", |ui| {
+                ui.add(DragValue::new(minutes).range(1..=600).suffix(" min"));
+            });
             card.switch(
                 "Bars while recording",
                 "A small indicator at the bottom of the screen.",
@@ -372,6 +383,11 @@ impl App {
                 self.state.autostart = autostart::enabled();
                 self.changes.fetch_add(1, Ordering::SeqCst);
             }
+            card.switch(
+                "Keep a history",
+                "In history.jsonl, in the app's folder.",
+                &mut self.draft.history.enabled,
+            );
         });
     }
 
@@ -456,6 +472,9 @@ impl App {
         let p = self.palette;
         let (title, hint) = match kind {
             Kind::Voice => ("Voice model", "Turns speech into text."),
+            Kind::Text if !self.draft.text.ai_editing => {
+                ("Text model", "Not in use, because AI editing is off.")
+            }
             Kind::Text => ("Text model", "Tidies and corrects that text."),
         };
         card(ui, p, |card| {
@@ -483,6 +502,51 @@ impl App {
                     }
                 });
             });
+        });
+    }
+
+    /// Ask for a file without holding up the window.
+    fn add_model(&self, ctx: &egui::Context, kind: Kind) {
+        let (trouble, ctx) = (self.trouble.clone(), ctx.clone());
+        std::thread::spawn(move || {
+            let picked = match kind {
+                Kind::Voice => pick::file("Add a voice model", "Whisper models", "*.bin"),
+                Kind::Text => pick::file("Add a text model", "GGUF models", "*.gguf"),
+            };
+            let result = picked.and_then(|path| match path {
+                Some(path) => daemon::send(&format!("add-model {}", path.display())).map(drop),
+                None => Ok(()),
+            });
+            if let Err(e) = result {
+                *trouble.lock().unwrap() = Some(format!("{e:#}"));
+                ctx.request_repaint();
+            }
+        });
+    }
+
+    fn models(&mut self, ui: &mut Ui) {
+        let p = self.palette;
+        self.model_card(ui, Kind::Voice);
+        self.model_card(ui, Kind::Text);
+        card(ui, p, |card| {
+            let languages = &self.languages;
+            let model = &mut self.draft.model;
+            card.row("Language", "", |ui| {
+                let shown = languages.iter().find(|(code, _)| *code == model.language);
+                let shown = shown.map_or(model.language.as_str(), |(_, name)| name);
+                combo("language", shown).show_ui(ui, |ui| {
+                    for (code, name) in languages {
+                        ui.selectable_value(&mut model.language, code.clone(), name);
+                    }
+                });
+            });
+            card.switch(
+                "Translate into English",
+                "Works poorly with the turbo models.",
+                &mut model.translate,
+            );
+        });
+        card(ui, p, |card| {
             if let Some((label, percent)) = self.state.download.clone() {
                 let hint = format!("{percent}%");
                 card.row(&format!("Downloading {label}"), &hint, |ui| {
@@ -509,48 +573,6 @@ impl App {
                 }
             });
         });
-    }
-
-    /// Ask for a file without holding up the window.
-    fn add_model(&self, ctx: &egui::Context, kind: Kind) {
-        let (trouble, ctx) = (self.trouble.clone(), ctx.clone());
-        std::thread::spawn(move || {
-            let picked = match kind {
-                Kind::Voice => pick::file("Add a voice model", "Whisper models", "*.bin"),
-                Kind::Text => pick::file("Add a text model", "GGUF models", "*.gguf"),
-            };
-            let result = picked.and_then(|path| match path {
-                Some(path) => daemon::send(&format!("add-model {}", path.display())).map(drop),
-                None => Ok(()),
-            });
-            if let Err(e) = result {
-                *trouble.lock().unwrap() = Some(format!("{e:#}"));
-                ctx.request_repaint();
-            }
-        });
-    }
-
-    fn speech(&mut self, ui: &mut Ui) {
-        let p = self.palette;
-        self.model_card(ui, Kind::Voice);
-        card(ui, p, |card| {
-            let languages = &self.languages;
-            let model = &mut self.draft.model;
-            card.row("Language", "", |ui| {
-                let shown = languages.iter().find(|(code, _)| *code == model.language);
-                let shown = shown.map_or(model.language.as_str(), |(_, name)| name);
-                combo("language", shown).show_ui(ui, |ui| {
-                    for (code, name) in languages {
-                        ui.selectable_value(&mut model.language, code.clone(), name);
-                    }
-                });
-            });
-            card.switch(
-                "Translate into English",
-                "Works poorly with the turbo models.",
-                &mut model.translate,
-            );
-        });
         card(ui, p, |card| {
             let model = &mut self.draft.model;
             card.switch(
@@ -558,6 +580,14 @@ impl App {
                 "Much slower without it.",
                 &mut model.use_gpu,
             );
+            card.switch(
+                "Keep the models loaded",
+                "Off: load them for each dictation, then unload them.",
+                &mut model.keep_loaded,
+            );
+            if !model.keep_loaded {
+                return;
+            }
             let mut frees = model.unload_after_minutes > 0;
             card.row(
                 "Unload both models",
@@ -596,15 +626,45 @@ impl App {
                 "\"New line\", \"new paragraph\", \"scratch that\".",
                 &mut text.voice_commands,
             );
+        });
+        card(ui, p, |card| {
+            let insert = &mut self.draft.insert;
+            card.row("Finished text", "", |ui| {
+                let name = |method| match method {
+                    Method::Paste => "Paste into the window",
+                    Method::Copy => "Only copy it",
+                };
+                combo("method", name(insert.method)).show_ui(ui, |ui| {
+                    for method in [Method::Paste, Method::Copy] {
+                        ui.selectable_value(&mut insert.method, method, name(method));
+                    }
+                });
+            });
+            if insert.method == Method::Copy {
+                return;
+            }
             card.switch(
                 "Space after the text",
                 "So the next dictation follows on.",
-                &mut text.trailing_space,
+                &mut self.draft.text.trailing_space,
+            );
+            card.row(
+                "Paste with",
+                "Shift+Insert also works in terminals.",
+                |ui| {
+                    combo("paste_keys", &insert.paste_keys).show_ui(ui, |ui| {
+                        for keys in ["Shift+Insert", "Ctrl+V", "Ctrl+Shift+V"] {
+                            ui.selectable_value(&mut insert.paste_keys, keys.into(), keys);
+                        }
+                    });
+                },
+            );
+            card.switch(
+                "Restore the clipboard",
+                "Puts back what you had copied.",
+                &mut insert.restore_clipboard,
             );
         });
-        if self.draft.text.ai_editing {
-            self.model_card(ui, Kind::Text);
-        }
         card(ui, p, |card| {
             card.wide(|ui| {
                 ui.label("Names and words to spell correctly");
@@ -646,68 +706,6 @@ impl App {
             if let Some(i) = remove {
                 self.replacements.remove(i);
             }
-        });
-    }
-
-    fn advanced(&mut self, ui: &mut Ui) {
-        let p = self.palette;
-        card(ui, p, |card| {
-            let insert = &mut self.draft.insert;
-            card.row("Finished text", "", |ui| {
-                let name = |method| match method {
-                    Method::Paste => "Paste into the window",
-                    Method::Copy => "Only copy it",
-                };
-                combo("method", name(insert.method)).show_ui(ui, |ui| {
-                    for method in [Method::Paste, Method::Copy] {
-                        ui.selectable_value(&mut insert.method, method, name(method));
-                    }
-                });
-            });
-            if insert.method == Method::Copy {
-                return;
-            }
-            card.row(
-                "Paste with",
-                "Shift+Insert also works in terminals.",
-                |ui| {
-                    combo("paste_keys", &insert.paste_keys).show_ui(ui, |ui| {
-                        for keys in ["Shift+Insert", "Ctrl+V", "Ctrl+Shift+V"] {
-                            ui.selectable_value(&mut insert.paste_keys, keys.into(), keys);
-                        }
-                    });
-                },
-            );
-            card.switch(
-                "Restore the clipboard",
-                "Puts back what you had copied.",
-                &mut insert.restore_clipboard,
-            );
-        });
-        card(ui, p, |card| {
-            let key = &mut self.draft.hotkey;
-            if key.tap_ms > 0 {
-                card.row(
-                    "Length of a quick tap",
-                    "Anything longer is a hold.",
-                    |ui| {
-                        ui.add(
-                            DragValue::new(&mut key.tap_ms)
-                                .range(50..=2000)
-                                .suffix(" ms"),
-                        );
-                    },
-                );
-            }
-            let minutes = &mut self.draft.audio.max_minutes;
-            card.row("Longest recording", "In case you forget to stop.", |ui| {
-                ui.add(DragValue::new(minutes).range(1..=600).suffix(" min"));
-            });
-            card.switch(
-                "Keep a history",
-                "In history.jsonl, in the app's folder.",
-                &mut self.draft.history.enabled,
-            );
         });
     }
 }

@@ -32,6 +32,7 @@ pub struct Model {
     pub language: String,
     pub translate: bool,
     pub vocabulary: Vec<String>,
+    pub keep_loaded: bool,
     pub unload_after_minutes: u64,
     pub use_gpu: bool,
 }
