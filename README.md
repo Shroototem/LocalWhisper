@@ -151,3 +151,7 @@ Two libraries in `vendor/` are copies with small changes, each marked "LocalWhis
   needs `glslc`; `LOCALWHISPER_SAVE_SHADERS=1 ./build.sh` then stores the new ones.
 - `whisper-rs-sys` uses the ggml library from llama.cpp instead of its own, because one program can
   only hold one copy.
+
+## License
+
+[MIT](LICENSE). The code in `vendor/` keeps its own licenses, and the models you download have theirs.

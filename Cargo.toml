@@ -2,6 +2,7 @@
 name = "localwhisper"
 version = "0.1.0"
 edition = "2024"
+license = "MIT"
 
 [dependencies]
 # Only for giving back the memory of unpacked shaders.
