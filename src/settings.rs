@@ -22,6 +22,17 @@ const FIELD: f32 = 230.0;
 
 pub fn run() -> Result<()> {
     let state = fetch()?;
+    // The app says so when it quits. If it just disappears, it may have crashed and be back soon,
+    // see `poll`.
+    std::thread::spawn(|| {
+        if std::io::stdin()
+            .lines()
+            .map_while(Result::ok)
+            .any(|l| l == "quit")
+        {
+            crate::quit(0);
+        }
+    });
     let options = eframe::NativeOptions {
         viewport: ViewportBuilder::default()
             .with_app_id("localwhisper")

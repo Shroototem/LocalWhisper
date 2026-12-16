@@ -15,6 +15,7 @@ use std::collections::VecDeque;
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::PathBuf;
+use std::process::{ChildStdin, Stdio};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
@@ -93,6 +94,8 @@ struct Daemon {
     message: String,
     program: PathBuf,
     window: Option<u32>,
+    /// Its standard input, to tell it to close.
+    window_input: Option<ChildStdin>,
 }
 
 /// Run until asked to quit.
@@ -159,6 +162,7 @@ pub fn run(cfg: Config) -> Result<()> {
         message: String::new(),
         program,
         window: None,
+        window_input: None,
         cfg,
     };
     daemon.shown = daemon.view();
@@ -172,6 +176,9 @@ pub fn run(cfg: Config) -> Result<()> {
     eprintln!("ready: hold {} and speak", daemon.cfg.hotkey.key);
     daemon.run(rx);
 
+    if let Some(mut input) = daemon.window_input.take() {
+        let _ = writeln!(input, "quit");
+    }
     if let Some(r) = daemon.recording.take() {
         r.recorder.stop();
     }
@@ -181,7 +188,7 @@ pub fn run(cfg: Config) -> Result<()> {
     if let Some(d) = &daemon.download {
         d.cancel.store(true, Ordering::Relaxed);
     }
-    daemon.worker.finish();
+    daemon.worker.finish(daemon.jobs > 0);
     if let Some(tray) = &daemon.tray {
         tray.shutdown().wait();
     }
@@ -447,7 +454,9 @@ impl Daemon {
         let mut window = std::process::Command::new(&self.program)
             .arg("settings-window")
             .envs(token.map(|t| ("XDG_ACTIVATION_TOKEN", t)))
+            .stdin(Stdio::piped())
             .spawn()?;
+        self.window_input = window.stdin.take();
         self.window = Some(window.id());
         std::thread::spawn(move || window.wait());
         Ok(())
