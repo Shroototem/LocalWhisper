@@ -60,57 +60,59 @@ corrections. Pick either one in the settings, under Models.
 
 | Voice model | Download | Notes |
 |---|---|---|
-| Cohere Transcribe 2 Nano, Q4_K_M compressed | 335 MB | Default. Knows 14 languages: English, French, German, Italian, Spanish, Portuguese, Greek, Dutch, Polish, Chinese, Japanese, Korean, Vietnamese and Arabic. Ignores the list of words to spell correctly |
-| OpenAI Whisper Large v3 Turbo, Q5_0 compressed | 574 MB | For other languages, or names that need the list of words. About half as fast, and far slower without a graphics card |
-| OpenAI Whisper Small, Q5_1 compressed | 190 MB | Less accurate. For slow computers |
+| Cohere Transcribe 2.0 Nano<br>`cohere-transcribe-2.0-nano-Q4_K_M` | 335 MB | Default. Knows 14 languages: English, French, German, Italian, Spanish, Portuguese, Greek, Dutch, Polish, Chinese, Japanese, Korean, Vietnamese and Arabic. Ignores the list of words to spell correctly |
 
 | Text model | Download | Notes |
 |---|---|---|
-| Utter Dictation Cleanup, Qwen3 1.7B, Q6_K | 1.4 GB | Default |
+| Qwen3.5 2B<br>`Qwen3.5-2B-Q4_0` | 1.2 GB | Default. Tidies text well, but misses some spoken corrections, such as "Saturday, I mean Sunday" |
 
-A model that is missing is downloaded when you pick it. The trash icon next to a model in the list
-deletes it, once you picked another one. The app never looks for updates on its own,
-only when you press "Check now" in the settings or run `./localwhisper models check`. All model files are
+For other languages, add a Whisper model of your own, see below.
+
+The lists show a readable name, then the exact one with its quantization. A model that is missing is
+downloaded when you pick it, and the settings show how far it is and how fast. The trash icon next to
+a model deletes it, once you picked another one. The app never looks for updates on its own, only
+when you press "Check now" in the settings or run `./localwhisper models check`. All model files are
 checksum-verified.
 
 The first time a model is used after an update of the app or the graphics driver, loading it takes
-longer: about 15 seconds for the text model, and 20 for Cohere Transcribe.
+longer: about 20 seconds for each of the two.
 
 ### Your own model
 
-Press **Add your own...** in the settings to choose a file or paste a name from Hugging Face, run `./localwhisper models add FILE`, or copy the file into
-`models/` yourself.
+Press **Add your own...** in the settings to choose a file or paste a name from Hugging Face, run
+`./localwhisper models add FILE`, or copy the file into `models/` yourself.
 
 | Format | Voice models | Text models |
 |---|---|---|
 | GGUF (`.gguf`) | Those made for [transcribe.cpp](https://github.com/handy-computer/transcribe.cpp): Whisper, Cohere Transcribe, Parakeet, Canary, Qwen3-ASR, Voxtral, Moonshine, Granite Speech and more | Any chat model for llama.cpp |
-| safetensors | Whisper, Cohere Transcribe 2 | Qwen2, Qwen3 |
+| safetensors | Whisper, Cohere Transcribe 2 | Qwen2, Qwen3, Qwen3.5 |
 | whisper.cpp (`.bin`) | Whisper | |
 
 LocalWhisper finds out by itself what a file is for.
 
 To get one from [Hugging Face](https://huggingface.co/models), paste its name, such as
 `nvidia/parakeet-tdt-0.6b-v3`, under **Add your own...** and pick one of its files. It is
-downloaded, named after the model and used at once. `./localwhisper models add NAME` does the same
-with the file marked `*`.
+downloaded, named after the model and its quantization, and used at once.
+`./localwhisper models add NAME` does the same with the file marked `*`.
 
-- If the page has no files that work here, you get those of a GGUF version made by someone else. The
-  list says where they are from.
+- If the page has no files that work here, you get a GGUF version of exactly that model made by
+  someone else. The list says where it is from.
 - A text model in several parts (`-00001-of-00003`) is one entry in the list, and all parts are
   downloaded. Voice models in several GGUF files do not work.
 - Models that ask you to accept terms first have to be downloaded on their page.
-
 - A safetensors model is converted once, to a GGUF file with 8 bits per number, which is about half
   the size or less. Keep the `.json` files from its download page next to it, and add it with the
   button or the command, because copying it into `models/` is not enough. For other kinds of
   safetensors models, look for a GGUF version.
 - Voice models other than Whisper may know fewer languages. If yours does not know the language you
   picked, it tries to detect it.
-- For text, small models that were trained to clean up dictation do much better than general ones. If
-  yours was trained with its own instructions, put them in a text file with the same name next to it,
-  such as `models/my-model.txt` for `models/my-model.gguf`.
+- For text, small models that were trained to clean up dictation do better than general ones, which
+  miss some spoken corrections. One of them is `hpal007/utter-dictation-cleanup-GGUF`. If yours was
+  trained with its own instructions, put them in a text file with the same name next to it, such as
+  `models/my-model.txt` for `models/my-model.gguf`.
 
-If an edit comes back broken or far too short, the app drops it and uses simple rules instead.
+If an edit comes back broken, far too short, or as an answer instead of your words, the app drops it
+and uses simple rules instead.
 
 Names it keeps getting wrong go under "Always replace" in the settings. With a Whisper model, you can
 also list them under "Names and words to spell correctly".

@@ -39,7 +39,7 @@ pub fn clean(
         return String::new();
     }
     if language == "en" {
-        match edit(&text).filter(|edited| is_plausible(&text, edited)) {
+        match edit(&text).filter(|e| is_plausible(&text, e) && is_same_text(&text, e)) {
             Some(edited) => text = edited,
             None if cfg.remove_fillers => text = remove_fillers(&text),
             None => {}
@@ -80,6 +80,19 @@ fn is_plausible(before: &str, after: &str) -> bool {
         r"(?i)\b(scratch|delete|undo|never ?mind|forget|ignore|no|not|nope|wait|sorry|actually|mean|meant|rather|instead|correction|oops)\b"
     );
     after.len() * 2 > before.len() || before.len() < 40 || corrected.is_match(before)
+}
+
+/// Reject an answer to the text: an edit has few words that were not said.
+fn is_same_text(before: &str, after: &str) -> bool {
+    let words = |text: &str| -> Vec<String> {
+        let words = text.split(|c: char| !c.is_alphanumeric());
+        // Numbers may have been said as words.
+        let words = words.filter(|w| w.chars().any(char::is_alphabetic));
+        words.map(str::to_lowercase).collect()
+    };
+    let (before, after) = (words(before), words(after));
+    let new = after.iter().filter(|w| !before.contains(w)).count();
+    new * 2 <= after.len()
 }
 
 /// "Scratch that" and nothing else: take back the previous dictation.
@@ -235,6 +248,8 @@ mod tests {
         let long = "The quarterly report covers sales, hiring and the new office in Lisbon.";
         let edit = |text: &str, reply: &str| clean(text, "en", &cfg(), |_| Some(reply.into()));
         assert_eq!(edit(long, "Report."), long);
+        let question = "What is the capital of France?";
+        assert_eq!(edit(question, "Paris."), question);
         assert_eq!(
             edit(
                 "Let's meet at two, actually scratch that, let's meet at three.",

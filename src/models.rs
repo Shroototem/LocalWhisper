@@ -12,10 +12,9 @@ use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-const WHISPER_REPO: &str = "ggerganov/whisper.cpp";
 const VAD_REPO: &str = "ggml-org/whisper-vad";
 const COHERE_REPO: &str = "handy-computer/cohere-transcribe-2.0-nano-gguf";
-const EDITOR_REPO: &str = "hpal007/utter-dictation-cleanup-GGUF";
+const EDITOR_REPO: &str = "unsloth/Qwen3.5-2B-GGUF";
 pub const VAD_FILE: &str = "ggml-silero-v6.2.0.bin";
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq)]
@@ -87,7 +86,7 @@ impl Part {
             }
             out.seek(SeekFrom::End(0))?;
             let mut body = response.into_body().into_reader();
-            let mut buf = vec![0; 1 << 18];
+            let mut buf = vec![0; STEP];
             while done <= self.size {
                 if cancel.load(Ordering::Relaxed) {
                     bail!("download cancelled");
@@ -149,12 +148,20 @@ fn size(file: &str) -> u64 {
 }
 
 impl Model {
-    /// A model that Hugging Face has in `parts`. It gets the name of its page, because the files
-    /// themselves are often just called "model".
+    /// A model that Hugging Face has in `parts`. The files are often just called "model", so then it
+    /// gets the name of its page. The quantization is always part of the name.
     pub fn remote(repo: &str, name: &str, parts: Vec<Part>) -> Self {
         let first = parts[0].name();
         let total = parts.iter().map(|part| part.size).sum();
         let converts = first.ends_with(".safetensors");
+        let stem = bare(first);
+        let full = stem.to_lowercase().contains(&name.to_lowercase());
+        let name = &match quantization(stem) {
+            _ if converts => format!("{name}-{}", convert::QUANTIZATION),
+            _ if full || first.ends_with(".bin") => stem.to_string(),
+            Some(quantization) => format!("{name}-{quantization}"),
+            None => name.to_string(),
+        };
         let called = |name: &str| match (split(first), first.rsplit_once('.')) {
             _ if converts => format!("{name}.gguf"),
             (Some((_, count, extension)), _) => numbered(name, count, extension).swap_remove(0),
@@ -187,8 +194,8 @@ impl Model {
         let first = self.parts.first().map_or(self.file.as_str(), Part::name);
         let size = human(self.size);
         match split(first) {
-            Some((name, count, _)) => format!("{name} ({size} in {count} files)"),
-            None => format!("{first} ({size})"),
+            Some((name, count, _)) if count > 1 => format!("{name} ({size} in {count} files)"),
+            _ => format!("{first} ({size})"),
         }
     }
 
@@ -213,7 +220,7 @@ impl Model {
     /// `None` for the silence detector, which is not a choice.
     pub fn kind(&self) -> Option<Kind> {
         match self.repo.as_str() {
-            WHISPER_REPO | COHERE_REPO => Some(Kind::Voice),
+            COHERE_REPO => Some(Kind::Voice),
             EDITOR_REPO => Some(Kind::Text),
             VAD_REPO => None,
             _ if self.file.ends_with(".bin") => Some(Kind::Voice),
@@ -221,48 +228,49 @@ impl Model {
         }
     }
 
-    /// The full name, for people.
+    /// A readable name, then the exact one, which tells the version and the quantization.
     pub fn label(&self) -> String {
-        let stem = match split(&self.file) {
-            Some((name, ..)) => name,
-            None => self.file.rsplit_once('.').map_or("", |(stem, _)| stem),
-        };
-        let name = match self.repo.as_str() {
-            WHISPER_REPO => whisper_name(stem.trim_start_matches("ggml-")),
-            COHERE_REPO => {
-                stem.replace("cohere-transcribe-2.0-nano-", "Cohere Transcribe 2 Nano, ")
-                    + " compressed"
-            }
-            VAD_REPO => "Silero silence detector".into(),
-            EDITOR_REPO => stem
-                .replace("utter-dictation-cleanup-", "Utter Dictation Cleanup, ")
-                .replace("qwen-", "Qwen3 1.7B, ")
-                .replace("q6_k", "Q6_K"),
-            _ => stem.into(),
-        };
-        format!("{name} ({})", human(self.size))
+        let size = human(self.size);
+        if self.repo == VAD_REPO {
+            return format!("Silero silence detector ({size})");
+        }
+        let exact = bare(&self.file);
+        format!("{} - {exact} ({size})", readable(exact))
     }
 }
 
-/// "large-v3-turbo-q5_0" to "OpenAI Whisper Large v3 Turbo, Q5_0 compressed".
-fn whisper_name(stem: &str) -> String {
-    let mut name = "OpenAI Whisper".to_string();
-    for part in stem.split('-') {
-        let versioned = |letter| {
-            let number = part.strip_prefix(letter);
-            number.is_some_and(|n| n.starts_with(|c: char| c.is_ascii_digit()))
-        };
-        if versioned('q') {
-            name += &format!(", {} compressed", part.to_uppercase());
-        } else if versioned('v') {
-            name += &format!(" {part}");
-        } else {
-            let (first, rest) = part.split_at(part.len().min(1));
-            name += &format!(" {}{rest}", first.to_uppercase());
+/// "ggml-large-v3-turbo-q5_0" to "Whisper Large v3 Turbo".
+fn readable(exact: &str) -> String {
+    let end = quantization(exact).map_or(exact.len(), |q| exact.len() - q.len() - 1);
+    let name = exact[..end].replacen("ggml-", "whisper-", 1);
+    let words = name.split(['-', '_']).filter(|word| !word.is_empty());
+    let words = words.map(|word| {
+        let version = word.starts_with('v') && word[1..].starts_with(|c: char| c.is_ascii_digit());
+        match word.chars().next() {
+            Some(first) if !version => first.to_uppercase().to_string() + &word[first.len_utf8()..],
+            _ => word.into(),
         }
-    }
-    name
+    });
+    words.collect::<Vec<_>>().join(" ")
 }
+
+/// Without the number of the part and the extension.
+fn bare(file: &str) -> &str {
+    match split(file) {
+        Some((name, ..)) => name,
+        None => file.rsplit_once('.').map_or(file, |(stem, _)| stem),
+    }
+}
+
+/// "Q4_K_M" in "SmolLM3-Q4_K_M".
+fn quantization(stem: &str) -> Option<&str> {
+    static LAST: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"(?i)[-._]((UD-)?([A-Z]{0,3}Q\d\w*|BF16|F16|F32))$").unwrap());
+    Some(LAST.captures(stem)?.get(1)?.as_str())
+}
+
+/// The most that is read from a download at once.
+pub const STEP: usize = 1 << 18;
 
 pub fn human(bytes: u64) -> String {
     let mb = bytes as f64 / 1e6;
@@ -289,18 +297,6 @@ fn builtin() -> Vec<Model> {
             "96685bb54510d43e6cd7c729d02931a232466721cc4de3cec5d5d4f3438bcf81",
         ),
         m(
-            WHISPER_REPO,
-            "ggml-large-v3-turbo-q5_0.bin",
-            574_041_195,
-            "394221709cd5ad1f40c46e6031ca61bce88931e6e088c188294c6d5a55ffa7e2",
-        ),
-        m(
-            WHISPER_REPO,
-            "ggml-small-q5_1.bin",
-            190_085_487,
-            "ae85e4a935d7a567bd102fe55afc16bb595bdb618e11b2fc7591bc08120411bb",
-        ),
-        m(
             VAD_REPO,
             VAD_FILE,
             885_098,
@@ -308,9 +304,9 @@ fn builtin() -> Vec<Model> {
         ),
         m(
             EDITOR_REPO,
-            "utter-dictation-cleanup-qwen-q6_k.gguf",
-            1_417_754_272,
-            "be8d99f4659337227885b1708d4a0f0a64f634ca061fe8e2d445ffe49c3b1b0d",
+            "Qwen3.5-2B-Q4_0.gguf",
+            1_214_873_856,
+            "cd70221bebaee0503e0f6717e174250cd7825aa88438b3aabec9ad55731d9bb1",
         ),
     ]
 }
@@ -329,7 +325,6 @@ fn catalog() -> Vec<Model> {
     for model in found.into_iter().filter(|m| is_plain_name(&m.file)) {
         match all.iter_mut().find(|m| m.file == model.file) {
             Some(old) => *old = model,
-            None if is_newer_generation(&model.file) => all.push(model),
             // An earlier version of the app offered more models.
             None => {}
         }
@@ -409,7 +404,10 @@ pub fn add(source: &Path) -> Result<Model> {
         _ => bail!("this is not a GGUF, safetensors or whisper.cpp (.bin) model"),
     };
     let name = match (convert, split(file)) {
-        (true, _) => folder_name(source).context("no file name")?,
+        (true, _) => {
+            let name = folder_name(source).context("no file name")?;
+            format!("{name}-{}", convert::QUANTIZATION)
+        }
         (false, Some((name, ..))) => name.into(),
         _ => stem(source).context("no file name")?,
     };
@@ -542,14 +540,12 @@ pub fn download(
 pub struct Updates {
     /// Installed files with a different version upstream.
     pub changed: Vec<Model>,
-    /// Newer model generations that were not known before.
-    pub new: Vec<Model>,
 }
 
 /// Ask Hugging Face what is current. Only ever called on the user's request.
 pub fn check_updates() -> Result<Updates> {
     let mut remote = Vec::new();
-    for repo in [WHISPER_REPO, COHERE_REPO, VAD_REPO, EDITOR_REPO] {
+    for repo in [COHERE_REPO, VAD_REPO, EDITOR_REPO] {
         let files = hub::files(repo)?.into_iter();
         let files = files.filter(|f| is_plain_name(&f.path) && !f.sha256.is_empty());
         remote.extend(files.map(|f| Model {
@@ -563,7 +559,7 @@ pub fn check_updates() -> Result<Updates> {
     let known = catalog();
     let current: Vec<Model> = remote
         .into_iter()
-        .filter(|m| known.iter().any(|k| k.file == m.file) || is_newer_generation(&m.file))
+        .filter(|m| known.iter().any(|k| k.file == m.file))
         .collect();
     if current.is_empty() {
         bail!("the model list came back empty");
@@ -574,21 +570,24 @@ pub fn check_updates() -> Result<Updates> {
             if sha256(&model.path())? != model.sha256 {
                 updates.changed.push(model.clone());
             }
-        } else if !known.iter().any(|k| k.file == model.file) {
-            updates.new.push(model.clone());
         }
     }
     fs::write(catalog_path(), serde_json::to_vec_pretty(&current)?)?;
     Ok(updates)
 }
 
-/// Successors of Whisper Large v3 Turbo.
-fn is_newer_generation(file: &str) -> bool {
-    Regex::new(r"^ggml-large-v(\d+)-turbo-q5_0\.bin$")
-        .unwrap()
-        .captures(file)
-        .and_then(|c| c[1].parse::<u32>().ok())
-        .is_some_and(|v| v > 3)
+#[cfg(test)]
+#[test]
+fn readable_names() {
+    assert_eq!(
+        readable("ggml-large-v3-turbo-q5_0"),
+        "Whisper Large v3 Turbo"
+    );
+    assert_eq!(
+        readable("cohere-transcribe-2.0-nano-Q4_K_M"),
+        "Cohere Transcribe 2.0 Nano"
+    );
+    assert_eq!(readable("Qwen3.5-2B-UD-Q4_K_XL"), "Qwen3.5 2B");
 }
 
 #[cfg(test)]
@@ -606,6 +605,7 @@ fn split_models() {
         Model::remote("x/new", "new", paths.iter().copied().map(part).collect()).file
     };
     assert_eq!(file(&all), "new-00001-of-00002.gguf");
-    assert_eq!(file(&["Q4/a-Q4_K_M.gguf"]), "new.gguf");
-    assert_eq!(file(&["model.safetensors", "config.json"]), "new.gguf");
+    assert_eq!(file(&["Q4/a-Q4_K_M.gguf"]), "new-Q4_K_M.gguf");
+    assert_eq!(file(&["New-UD-Q4_K_XL.gguf"]), "New-UD-Q4_K_XL.gguf");
+    assert_eq!(file(&["model.safetensors", "config.json"]), "new-Q8_0.gguf");
 }

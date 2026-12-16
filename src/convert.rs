@@ -26,8 +26,12 @@ struct Source {
     bytes: u64,
 }
 
+/// What the large tables are stored as.
+pub const QUANTIZATION: &str = "Q8_0";
+
 enum Numbers {
     Copy(Source),
+    Changed(Source, Box<dyn Fn(Vec<f32>) -> Vec<f32>>),
     /// Not in the source, but always the same.
     Computed(Vec<f32>),
 }
@@ -41,9 +45,10 @@ pub fn check(config: &Json) -> Result<&str> {
     );
     match config["model_type"].as_str() {
         Some(kind @ ("whisper" | "cohere_asr_v2" | "qwen2" | "qwen3")) => Ok(kind),
+        Some("qwen3_5" | "qwen3_5_text") => Ok("qwen3_5"),
         other => bail!(
-            "from safetensors, LocalWhisper can use Whisper, Cohere Transcribe 2, Qwen2 and Qwen3 \
-             models, but this one is \"{}\"; look for its GGUF version instead",
+            "from safetensors, LocalWhisper can use Whisper, Cohere Transcribe 2, Qwen2, Qwen3 \
+             and Qwen3.5 models, but this one is \"{}\"; look for its GGUF version instead",
             other.unwrap_or("unknown")
         ),
     }
@@ -239,6 +244,9 @@ fn write(target: &Path, values: &Values, tensors: Vec<(String, Vec<u64>, Numbers
     for ((name, _, numbers), info) in tensors.into_iter().zip(infos) {
         let numbers = match numbers {
             Numbers::Copy(source) => source.read().with_context(|| format!("reading {name}"))?,
+            Numbers::Changed(source, change) => {
+                change(source.read().with_context(|| format!("reading {name}"))?)
+            }
             Numbers::Computed(numbers) => numbers,
         };
         let row = info.shape[0] as usize;
@@ -921,7 +929,7 @@ fn base64(text: &str) -> Result<Vec<u8>> {
     Ok(out)
 }
 
-// ---- Qwen2 and Qwen3, for editing
+// ---- Qwen2, Qwen3 and Qwen3.5, for editing
 
 fn qwen(
     folder: &Path,
@@ -929,7 +937,16 @@ fn qwen(
     config: &Json,
     all: BTreeMap<String, Source>,
 ) -> Result<Converted> {
-    let architecture = if kind == "qwen3" { "qwen3" } else { "qwen2" };
+    let architecture = match kind {
+        "qwen3_5" => "qwen35",
+        "qwen3" => "qwen3",
+        _ => "qwen2",
+    };
+    // Models that also see pictures keep the part for text in a group of its own.
+    let config = match &config["text_config"] {
+        Json::Null => config,
+        text => text,
+    };
     let c = |name: &str| number(config, name);
     // Newer files keep these two in a group of their own.
     let rope = [&config["rope_parameters"], &config["rope_scaling"]];
@@ -973,7 +990,10 @@ fn qwen(
             real(config, "rms_norm_eps")? as f32,
         ),
         set(q("rope.freq_base"), theta as f32),
-        set("tokenizer.ggml.pre", "qwen2"),
+        set(
+            "tokenizer.ggml.pre",
+            if kind == "qwen3_5" { "qwen35" } else { "qwen2" },
+        ),
         set("tokenizer.ggml.eos_token_id", end),
     ];
     if let Some(template) = template {
@@ -981,23 +1001,129 @@ fn qwen(
     }
     values.extend(words.values("gpt2"));
 
+    if kind == "qwen3_5" {
+        let interval = c("full_attention_interval").unwrap_or(4);
+        let kinds = texts(&config["layer_types"]);
+        let regular = (1..).zip(&kinds).all(|(i, kind)| {
+            let full = i % interval.max(1) == 0;
+            kind == if full {
+                "full_attention"
+            } else {
+                "linear_attention"
+            }
+        });
+        ensure!(regular, "this variant of Qwen3.5 is not supported");
+        let sections = numbers(&rope[0]["mrope_section"]);
+        let mut sections = if sections.is_empty() {
+            vec![11, 11, 10]
+        } else {
+            sections
+        };
+        sections.resize(4, 0);
+        let part = real(rope[0], "partial_rotary_factor").unwrap_or(0.25);
+        let v_heads = c("linear_num_value_heads")?;
+        values.extend([
+            set(q("rope.dimension_sections"), sections),
+            set(q("rope.dimension_count"), (f64::from(head) * part) as u32),
+            set(q("ssm.conv_kernel"), c("linear_conv_kernel_dim")?),
+            set(q("ssm.state_size"), c("linear_key_head_dim")?),
+            set(q("ssm.group_count"), c("linear_num_key_heads")?),
+            set(q("ssm.time_step_rank"), v_heads),
+            set(q("ssm.inner_size"), c("linear_value_head_dim")? * v_heads),
+            set(q("full_attention_interval"), interval),
+        ]);
+    }
+
+    let after = if kind == "qwen3_5" {
+        "post_attention_norm"
+    } else {
+        "ffn_norm"
+    };
     let tied = config["tie_word_embeddings"] == true;
-    let tensors = rename(all, |name| match name {
-        "lm_head.weight" => (!tied).then(|| "output.weight".into()),
-        "model.embed_tokens.weight" => Some("token_embd.weight".into()),
-        "model.norm.weight" => Some("output_norm.weight".into()),
-        _ => Some(replace(
-            name.strip_prefix("model.")?,
-            &[
-                ("layers.", "blk."),
-                ("input_layernorm", "attn_norm"),
-                ("post_attention_layernorm", "ffn_norm"),
-                ("self_attn.", "attn_"),
-                ("mlp.", "ffn_"),
-                ("o_proj", "output"),
-                ("_proj", ""),
-            ],
-        )),
+    let mut tensors = rename(all, |name| {
+        match &*name.replace("model.language_model.", "model.") {
+            "lm_head.weight" => (!tied).then(|| "output.weight".into()),
+            "model.embed_tokens.weight" => Some("token_embd.weight".into()),
+            "model.norm.weight" => Some("output_norm.weight".into()),
+            name => Some(replace(
+                name.strip_prefix("model.")
+                    .filter(|name| name.starts_with("layers."))?,
+                &[
+                    ("linear_attn.A_log", "ssm_a"),
+                    ("linear_attn.dt_bias", "ssm_dt.bias"),
+                    ("linear_attn.conv1d", "ssm_conv1d"),
+                    ("linear_attn.in_proj_a", "ssm_alpha"),
+                    ("linear_attn.in_proj_b", "ssm_beta"),
+                    ("linear_attn.in_proj_qkv", "attn_qkv"),
+                    ("linear_attn.in_proj_z", "attn_gate"),
+                    ("linear_attn.norm", "ssm_norm"),
+                    ("linear_attn.out_proj", "ssm_out"),
+                    ("layers.", "blk."),
+                    ("input_layernorm", "attn_norm"),
+                    ("post_attention_layernorm", after),
+                    ("self_attn.", "attn_"),
+                    ("mlp.", "ffn_"),
+                    ("o_proj", "output"),
+                    ("_proj", ""),
+                ],
+            )),
+        }
     })?;
+    if kind == "qwen3_5" {
+        tensors = tensors
+            .into_iter()
+            .map(|tensor| qwen35(config, tensor))
+            .collect::<Result<_>>()?;
+    }
     Ok((architecture, values, tensors))
+}
+
+/// The engine wants some numbers of Qwen3.5 in another form.
+fn qwen35(
+    config: &Json,
+    (name, mut shape, numbers): (String, Vec<u64>, Numbers),
+) -> Result<(String, Vec<u64>, Numbers)> {
+    let Numbers::Copy(source) = numbers else {
+        return Ok((name, shape, numbers));
+    };
+    let c = |name: &str| number(config, name).map(|n| n as usize);
+    let groups = c("linear_num_key_heads")?.max(1);
+    let heads = c("linear_num_value_heads")?;
+    let before = 2 * groups * c("linear_key_head_dim")?;
+    if shape.len() == 3 {
+        // A filter for one channel at a time.
+        shape.remove(1);
+    }
+    let row = shape[0] as usize;
+    let kind = name.splitn(3, '.').nth(2).unwrap_or_default();
+    if name.ends_with("norm.weight") && kind != "ssm_norm.weight" {
+        // These are stored as the difference from 1.
+        let change = Box::new(|n: Vec<f32>| n.iter().map(|n| n + 1.0).collect());
+        return Ok((name, shape, Numbers::Changed(source, change)));
+    }
+    let sort = move |numbers: &[f32], skip| regroup(numbers, skip, groups, heads / groups);
+    let change: Box<dyn Fn(Vec<f32>) -> Vec<f32>> = match kind {
+        "ssm_a" => Box::new(move |n| sort(&n, 0).iter().map(|n| -n.exp()).collect()),
+        "ssm_dt.bias" | "ssm_alpha.weight" | "ssm_beta.weight" | "attn_gate.weight" => {
+            Box::new(move |n| sort(&n, 0))
+        }
+        "attn_qkv.weight" | "ssm_conv1d.weight" => Box::new(move |n| sort(&n, before * row)),
+        "ssm_out.weight" => Box::new(move |n| n.chunks(row).flat_map(|n| sort(n, 0)).collect()),
+        _ => return Ok((name, shape, Numbers::Copy(source))),
+    };
+    Ok((name, shape, Numbers::Changed(source, change)))
+}
+
+/// From all heads of the first group, then all of the second, to the first head of every group,
+/// then the second of every group.
+fn regroup(numbers: &[f32], skip: usize, groups: usize, each: usize) -> Vec<f32> {
+    let (before, heads) = numbers.split_at(skip);
+    let size = heads.len() / (groups * each);
+    let mut out = before.to_vec();
+    for head in 0..each {
+        for group in 0..groups {
+            out.extend(&heads[(group * each + head) * size..][..size]);
+        }
+    }
+    out
 }

@@ -17,7 +17,7 @@ use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::PathBuf;
 use std::process::{ChildStdin, Stdio};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::time::{Duration, Instant};
 
@@ -42,6 +42,8 @@ pub struct State {
     pub models: Vec<Choice>,
     pub autostart: bool,
     pub download: Option<(String, u8)>,
+    /// Of the download, such as "25.3 MB/s". Empty for the first second.
+    pub speed: String,
     pub checking: bool,
     /// Size of waiting model updates, if the last check found any.
     pub updates: Option<String>,
@@ -71,6 +73,25 @@ struct Download {
     label: String,
     percent: u8,
     cancel: Arc<AtomicBool>,
+    /// Bytes that arrived so far, and how many there were at the last look.
+    received: Arc<AtomicU64>,
+    before: u64,
+    looked: Instant,
+    speed: String,
+}
+
+impl Download {
+    /// Once a second, also when nothing arrives.
+    fn measure(&mut self) {
+        let seconds = self.looked.elapsed().as_secs_f64();
+        if seconds >= 1.0 {
+            let received = self.received.load(Ordering::Relaxed);
+            let speed = (received - self.before) as f64 / seconds / 1e6;
+            self.speed = format!("{speed:.1} MB/s");
+            self.before = received;
+            self.looked = Instant::now();
+        }
+    }
 }
 
 struct Daemon {
@@ -201,6 +222,9 @@ pub fn run(cfg: Config) -> Result<()> {
 impl Daemon {
     fn run(&mut self, rx: Receiver<Event>) {
         loop {
+            if let Some(download) = &mut self.download {
+                download.measure();
+            }
             let event = match rx.recv_timeout(Duration::from_secs(1)) {
                 Ok(event) => event,
                 Err(RecvTimeoutError::Timeout) => {
@@ -599,7 +623,7 @@ impl Daemon {
                 };
                 let mut text = format!("{state}\nmodel: {}", self.cfg.model.file);
                 if let Some(d) = &self.download {
-                    text += &format!("\ndownloading {}: {}%", d.label, d.percent);
+                    text += &format!("\ndownloading {}: {}% {}", d.label, d.percent, d.speed);
                 }
                 return Ok(text);
             }
@@ -683,18 +707,29 @@ impl Daemon {
             return;
         };
         let cancel = Arc::new(AtomicBool::new(false));
+        let received = Arc::new(AtomicU64::new(0));
         self.download = Some(Download {
             label: model.label(),
             percent: 0,
             cancel: cancel.clone(),
+            received: received.clone(),
+            before: 0,
+            looked: Instant::now(),
+            speed: String::new(),
         });
         if model.size > 50_000_000 {
             notify("Downloading a model", &model.label());
         }
         let tx = self.tx.clone();
         std::thread::spawn(move || {
-            let mut last = 0;
+            let (mut last, mut before) = (0, 0);
             let result = models::download(&model, &cancel, |done, total| {
+                // A bigger step is what was already there from an earlier try.
+                let step = done - before;
+                before = done;
+                if step <= models::STEP as u64 {
+                    received.fetch_add(step, Ordering::Relaxed);
+                }
                 let percent = (done * 100 / total.max(1)) as u8;
                 if percent != last {
                     last = percent;
@@ -744,9 +779,6 @@ impl Daemon {
                 for m in &found.changed {
                     lines.push(format!("Update available: {}", m.label()));
                 }
-                for m in &found.new {
-                    lines.push(format!("New in the model list: {}", m.label()));
-                }
                 if lines.is_empty() {
                     lines.push("Your models are the latest versions.".into());
                 }
@@ -793,6 +825,10 @@ impl Daemon {
                 .collect(),
             autostart: autostart::enabled(),
             download: self.downloading(),
+            speed: self
+                .download
+                .as_ref()
+                .map_or(String::new(), |d| d.speed.clone()),
             checking: self.checking,
             updates: (size > 0).then(|| models::human(size)),
             message: self.message.clone(),

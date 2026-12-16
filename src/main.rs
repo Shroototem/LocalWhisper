@@ -233,14 +233,7 @@ fn model_command(action: Option<ModelCommand>) -> Result<()> {
             for m in &found.changed {
                 println!("update available: {}", m.label());
             }
-            for m in &found.new {
-                println!(
-                    "new model: {} (localwhisper models use {})",
-                    m.label(),
-                    m.file
-                );
-            }
-            if found.changed.is_empty() && found.new.is_empty() {
+            if found.changed.is_empty() {
                 println!("your models are the latest versions");
             }
         }

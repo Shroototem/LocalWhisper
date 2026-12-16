@@ -790,7 +790,7 @@ impl App {
             if let Some((label, percent)) = self.state.download.clone() {
                 let hint = match percent {
                     100 => "Almost done...".to_string(),
-                    _ => format!("{percent}%"),
+                    _ => format!("{percent}%  {}", self.state.speed),
                 };
                 card.row(&format!("Downloading {label}"), &hint, |ui| {
                     if ui.button("Cancel").clicked() {

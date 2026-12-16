@@ -161,17 +161,32 @@ pub fn look(pasted: &str) -> Result<Offer> {
     bail!("{repo} has no files that LocalWhisper can use, and no GGUF version that works was found")
 }
 
-/// Other people's GGUF versions of a model, the most popular first.
+/// Other people's GGUF versions of exactly this model, the most popular first. Many more are listed
+/// as such, but were changed and have names of their own.
 fn versions(repo: &str) -> Result<Vec<String>> {
     let list = json(&format!(
-        "api/models?filter=base_model:quantized:{repo}&filter=gguf&sort=downloads&direction=-1&limit=8"
+        "api/models?filter=base_model:quantized:{repo}&filter=gguf&sort=downloads&direction=-1&limit=100"
     ))?;
     let names = list.as_array().into_iter().flatten();
     let names = names.filter_map(|m| Some(parse(m["id"].as_str()?)?.0));
     let mut names: Vec<_> = names.collect();
     let owner = repo.split_inclusive('/').next().unwrap_or_default();
+    names.retain(|other| same(repo, other));
     names.sort_by_key(|n| !(n.starts_with(TRUSTED) || n.starts_with(owner)));
     Ok(names)
+}
+
+/// Whether a GGUF page says that it has the model of another page, and not one made from it.
+fn same(repo: &str, gguf: &str) -> bool {
+    let repo = repo.to_lowercase();
+    let gguf = gguf.to_lowercase();
+    let (Some((_, name)), Some((_, other))) = (repo.split_once('/'), gguf.split_once('/')) else {
+        return false;
+    };
+    let other = other
+        .trim_end_matches("gguf")
+        .trim_end_matches(['-', '_', '.']);
+    other == name || other == repo.replace('/', "_") || other == repo.replace('/', "-")
 }
 
 /// The GGUF and whisper.cpp files of a page, if this program can use them.
@@ -239,13 +254,18 @@ fn convertible(repo: &str, name: &str, all: &[Part]) -> Result<Option<(Model, Ki
     let whole = all.iter().find(|f| f.path == "model.safetensors");
     let first = whole.or_else(|| {
         let mut files = all.iter();
-        files.find(|f| f.path.starts_with("model-00001-of-") && f.path.ends_with(".safetensors"))
+        files.find(|f| {
+            let path = &f.path;
+            path.starts_with("model")
+                && path.contains("-00001-of-")
+                && path.ends_with(".safetensors")
+        })
     });
     let Some(first) = first.filter(|_| all.iter().any(|f| f.path == "config.json")) else {
         return Ok(None);
     };
     let kind = match convert::check(&json(&file(repo, "config.json"))?) {
-        Ok("qwen2" | "qwen3") => Kind::Text,
+        Ok("qwen2" | "qwen3" | "qwen3_5") => Kind::Text,
         Ok(_) => Kind::Voice,
         Err(_) => return Ok(None),
     };
@@ -284,6 +304,16 @@ fn pasted_names() {
     }
     let (_, file) = parse("https://huggingface.co/a/b/blob/main/x/y.gguf").unwrap();
     assert_eq!(file.as_deref(), Some("x/y.gguf"));
+}
+
+#[cfg(test)]
+#[test]
+fn only_the_same_model() {
+    let same = |other| same("Qwen/Qwen3.5-2B", other);
+    assert!(same("unsloth/Qwen3.5-2B-GGUF"));
+    assert!(same("bartowski/Qwen_Qwen3.5-2B-GGUF"));
+    assert!(!same("prism-ml/Ternary-Bonsai-2-2B-gguf"));
+    assert!(!same("someone/Qwen3.5-2B-Artemis-GGUF"));
 }
 
 #[cfg(test)]
