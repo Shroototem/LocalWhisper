@@ -57,6 +57,8 @@ pub struct Choice {
     pub file: String,
     pub label: String,
     pub installed: bool,
+    /// One the user added, so the app cannot download it again.
+    pub own: bool,
 }
 
 struct Recording {
@@ -531,6 +533,25 @@ impl Daemon {
                 self.message = "Adding the model...".into();
                 std::thread::spawn(move || tx.send(Event::Added(models::add(&path))));
             }
+            ("download", model) => {
+                let model: Model = serde_json::from_str(model)?;
+                if model.installed() {
+                    self.choose(&models::find(&model.file)?)?;
+                } else {
+                    let answer = format!("downloading {}, then switching to it", model.label());
+                    self.enqueue(model);
+                    return Ok(answer);
+                }
+            }
+            ("delete-model", file) => {
+                let in_use = [&self.cfg.model.file, &self.cfg.text.model];
+                if in_use.iter().any(|f| *f == file) || self.wanted.as_deref() == Some(file) {
+                    bail!("{file} is in use; pick another model first");
+                }
+                let model = models::find(file)?;
+                model.kind().context("the app needs that file")?;
+                model.delete()?;
+            }
             ("settings", _) => self.open_settings(None)?,
             ("state", _) => return Ok(serde_json::to_string(&self.state())?),
             ("set", change) => {
@@ -690,6 +711,8 @@ impl Daemon {
             .take()
             .is_some_and(|d| d.cancel.load(Ordering::Relaxed));
         match result {
+            // One of the user's choice, so use it.
+            Ok(()) if !model.parts.is_empty() => self.added(models::find(&model.file)),
             Ok(()) if self.wanted.as_deref() == Some(&model.file) => {
                 self.worker.send(Job::UseModel(model.file));
             }
@@ -705,6 +728,7 @@ impl Daemon {
             Err(_) if cancelled => {}
             Err(e) => {
                 self.wanted = None;
+                self.message = format!("The download failed: {e:#}");
                 notify("Model download failed", &format!("{e:#}"));
             }
         }
@@ -762,6 +786,7 @@ impl Daemon {
                         kind: m.kind()?,
                         label: m.label(),
                         installed: m.installed(),
+                        own: m.repo.is_empty(),
                         file: m.file,
                     })
                 })

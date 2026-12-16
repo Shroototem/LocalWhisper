@@ -1,16 +1,16 @@
 //! Which models exist, which are installed, downloads, and the manual update check.
 //! Nothing here touches the network unless a file is missing or the user asks.
 
-use crate::{convert, gguf, paths};
-use anyhow::{Context, Result, anyhow, bail};
+use crate::{convert, gguf, hub, paths};
+use anyhow::{Context, Result, anyhow, bail, ensure};
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::fs::{self, File, OpenOptions};
-use std::io::{Read, Seek, SeekFrom, Write};
+use std::io::{BufReader, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
+use std::sync::LazyLock;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Duration;
 
 const WHISPER_REPO: &str = "ggerganov/whisper.cpp";
 const VAD_REPO: &str = "ggml-org/whisper-vad";
@@ -32,15 +32,182 @@ pub struct Model {
     pub file: String,
     pub size: u64,
     pub sha256: String,
+    /// What to download, if that is not simply `file`: a model of the user's choice.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub parts: Vec<Part>,
+}
+
+/// A file on Hugging Face.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct Part {
+    pub path: String,
+    pub size: u64,
+    /// Empty for small files.
+    pub sha256: String,
+}
+
+impl Part {
+    /// Without the folders.
+    pub fn name(&self) -> &str {
+        self.path.rsplit('/').next().unwrap_or_default()
+    }
+
+    pub fn is_safe(&self) -> bool {
+        self.path.split('/').all(is_safe)
+    }
+
+    /// Get this file into `folder` with resume, verify the checksum, and return where it is. It is
+    /// up to the caller to give it its real name.
+    fn download(
+        &self,
+        repo: &str,
+        folder: &Path,
+        cancel: &AtomicBool,
+        mut progress: impl FnMut(u64),
+    ) -> Result<PathBuf> {
+        const DROPPED: &str = "the connection dropped; try again to resume";
+        // The checksum in the name keeps a half-finished old version from mixing with a new one.
+        let target = folder.join(format!("{}.{:.8}.part", self.name(), self.sha256));
+        let mut out = OpenOptions::new()
+            .create(true)
+            .append(true)
+            .read(true)
+            .open(&target)?;
+        let mut done = out.metadata()?.len();
+        if done > self.size || self.sha256.is_empty() {
+            out.set_len(0)?;
+            done = 0;
+        }
+        if done < self.size {
+            let response = hub::get(&hub::file(repo, &self.path), done)
+                .with_context(|| format!("downloading {}", self.name()))?;
+            if done > 0 && response.status() != 206 {
+                out.set_len(0)?;
+                done = 0;
+            }
+            out.seek(SeekFrom::End(0))?;
+            let mut body = response.into_body().into_reader();
+            let mut buf = vec![0; 1 << 18];
+            while done <= self.size {
+                if cancel.load(Ordering::Relaxed) {
+                    bail!("download cancelled");
+                }
+                let n = body.read(&mut buf).context(DROPPED)?;
+                if n == 0 {
+                    break;
+                }
+                out.write_all(&buf[..n])?;
+                done += n as u64;
+                progress(done.min(self.size));
+            }
+            out.sync_all()?;
+        }
+        if done < self.size {
+            bail!(DROPPED);
+        }
+        let right = match self.sha256.as_str() {
+            "" => done == self.size,
+            sum => sha256(&target)? == sum,
+        };
+        if !right {
+            fs::remove_file(&target)?;
+            bail!("{} arrived damaged and was deleted; try again", self.name());
+        }
+        Ok(target)
+    }
+}
+
+/// The rest of a name that ends in "-00001-of-00003.gguf", and the number of parts.
+fn split(file: &str) -> Option<(&str, usize, &str)> {
+    static NUMBERED: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"^(.+)-\d{5}-of-(\d{5})(\.\w+)$").unwrap());
+    let (_, [name, count, extension]) = NUMBERED.captures(file)?.extract();
+    let count = count.parse().ok().filter(|count| *count > 0)?;
+    Some((name, count, extension))
+}
+
+/// Big models come in numbered files. This names all of them, starting with the first. That one is
+/// the model as far as this program is concerned, and loading it loads the others.
+pub fn parts(file: &str) -> Vec<String> {
+    match split(file) {
+        Some((name, count, extension)) => numbered(name, count, extension),
+        None => vec![file.into()],
+    }
+}
+
+fn numbered(name: &str, count: usize, extension: &str) -> Vec<String> {
+    let number = |i| format!("{name}-{i:05}-of-{count:05}{extension}");
+    (1..=count).map(number).collect()
+}
+
+fn size(file: &str) -> u64 {
+    let sizes = parts(file).into_iter().map(|part| {
+        let file = fs::metadata(paths::models().join(part));
+        file.map_or(0, |file| file.len())
+    });
+    sizes.sum()
 }
 
 impl Model {
+    /// A model that Hugging Face has in `parts`. It gets the name of its page, because the files
+    /// themselves are often just called "model".
+    pub fn remote(repo: &str, name: &str, parts: Vec<Part>) -> Self {
+        let first = parts[0].name();
+        let total = parts.iter().map(|part| part.size).sum();
+        let converts = first.ends_with(".safetensors");
+        let called = |name: &str| match (split(first), first.rsplit_once('.')) {
+            _ if converts => format!("{name}.gguf"),
+            (Some((_, count, extension)), _) => numbered(name, count, extension).swap_remove(0),
+            (None, Some((_, extension))) => format!("{name}.{extension}"),
+            (None, None) => name.into(),
+        };
+        // Another version of the same model may already be there.
+        let free = |file: &String| {
+            !paths::models().join(file).exists() || !converts && size(file) == total
+        };
+        let others = (2..).map(|i| called(&format!("{name}-{i}")));
+        let file = std::iter::once(called(name)).chain(others).find(free);
+        Self {
+            repo: repo.into(),
+            file: file.unwrap_or_default(),
+            size: total,
+            sha256: String::new(),
+            parts,
+        }
+    }
+
+    /// Whether it has to be turned into GGUF after the download.
+    pub fn converts(&self) -> bool {
+        let first = self.parts.first();
+        first.is_some_and(|part| part.path.ends_with(".safetensors"))
+    }
+
+    /// Which of the files on the page this is, for people.
+    pub fn source(&self) -> String {
+        let first = self.parts.first().map_or(self.file.as_str(), Part::name);
+        let size = human(self.size);
+        match split(first) {
+            Some((name, count, _)) => format!("{name} ({size} in {count} files)"),
+            None => format!("{first} ({size})"),
+        }
+    }
+
     pub fn path(&self) -> PathBuf {
         paths::models().join(&self.file)
     }
 
     pub fn installed(&self) -> bool {
-        self.path().is_file()
+        let mut parts = parts(&self.file).into_iter();
+        parts.all(|part| paths::models().join(part).is_file())
+    }
+
+    /// Delete the files. Once the first one is gone, the model no longer counts as installed.
+    pub fn delete(&self) -> Result<()> {
+        for part in parts(&self.file) {
+            let path = paths::models().join(part);
+            fs::remove_file(&path).with_context(|| format!("deleting {}", path.display()))?;
+        }
+        Ok(())
     }
 
     /// `None` for the silence detector, which is not a choice.
@@ -50,13 +217,16 @@ impl Model {
             EDITOR_REPO => Some(Kind::Text),
             VAD_REPO => None,
             _ if self.file.ends_with(".bin") => Some(Kind::Voice),
-            _ => gguf::kind(&self.path()).ok()?,
+            _ => gguf::kind(BufReader::new(File::open(self.path()).ok()?)).ok()?,
         }
     }
 
     /// The full name, for people.
     pub fn label(&self) -> String {
-        let stem = self.file.rsplit_once('.').map_or("", |(stem, _)| stem);
+        let stem = match split(&self.file) {
+            Some((name, ..)) => name,
+            None => self.file.rsplit_once('.').map_or("", |(stem, _)| stem),
+        };
         let name = match self.repo.as_str() {
             WHISPER_REPO => whisper_name(stem.trim_start_matches("ggml-")),
             COHERE_REPO => {
@@ -109,6 +279,7 @@ fn builtin() -> Vec<Model> {
         file: file.into(),
         size,
         sha256: sha.into(),
+        parts: Vec::new(),
     };
     vec![
         m(
@@ -167,12 +338,16 @@ fn catalog() -> Vec<Model> {
 }
 
 /// File names come from the network and from users; never let one leave `models/`.
+pub fn is_safe(name: &str) -> bool {
+    !name.is_empty() && !name.starts_with('.') && name.chars().all(is_plain)
+}
+
+fn is_plain(c: char) -> bool {
+    c.is_ascii_alphanumeric() || "-_.".contains(c)
+}
+
 fn is_plain_name(file: &str) -> bool {
-    !file.starts_with('.')
-        && (file.ends_with(".bin") || file.ends_with(".gguf"))
-        && file
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c))
+    is_safe(file) && (file.ends_with(".bin") || file.ends_with(".gguf"))
 }
 
 /// Every model to choose from: the known ones, plus whatever the user put in the folder.
@@ -184,12 +359,14 @@ pub fn choices() -> Vec<Model> {
         .flatten();
     for entry in files {
         let file = entry.file_name().to_string_lossy().into_owned();
-        if is_plain_name(&file) && !list.iter().any(|m| m.file == file) {
+        let known = list.iter().any(|m| m.file == file);
+        if is_plain_name(&file) && !known && parts(&file)[0] == file {
             list.push(Model {
                 repo: String::new(),
-                size: entry.metadata().map_or(0, |m| m.len()),
+                size: size(&file),
                 file,
                 sha256: String::new(),
+                parts: Vec::new(),
             });
         }
     }
@@ -207,15 +384,23 @@ pub fn find(file: &str) -> Result<Model> {
 /// Copy a model of the user's own into the folder, so that it stays portable. Safetensors models
 /// become a GGUF file on the way.
 pub fn add(source: &Path) -> Result<Model> {
+    let file = source.file_name().and_then(|name| name.to_str());
+    let file = file.context("no file name")?;
+    // Any part of a model will do, but the first one has the description.
+    let sources = parts(file)
+        .into_iter()
+        .map(|part| source.with_file_name(part));
+    let sources: Vec<PathBuf> = sources.collect();
+    let first = &sources[0];
     // Safetensors files start with a length and then some JSON.
     let mut start = [0; 9];
-    File::open(source)
+    File::open(first)
         .and_then(|mut f| f.read_exact(&mut start))
-        .with_context(|| format!("reading {}", source.display()))?;
+        .with_context(|| format!("reading {}", first.display()))?;
     let (convert, extension) = match &start {
         [b'l', b'm', b'g', b'g', ..] => (false, "bin"),
         [b'G', b'G', b'U', b'F', ..] => {
-            if gguf::kind(source)?.is_none() {
+            if gguf::kind(BufReader::new(File::open(first)?))?.is_none() {
                 bail!("this GGUF file is not a model for speech recognition or text");
             }
             (false, "gguf")
@@ -223,43 +408,60 @@ pub fn add(source: &Path) -> Result<Model> {
         [.., b'{'] => (true, "gguf"),
         _ => bail!("this is not a GGUF, safetensors or whisper.cpp (.bin) model"),
     };
-    let name = if convert {
-        folder_name(source).context("no file name")?
-    } else {
-        let stem = source.file_stem().context("no file name")?;
-        stem.to_string_lossy().into_owned()
+    let name = match (convert, split(file)) {
+        (true, _) => folder_name(source).context("no file name")?,
+        (false, Some((name, ..))) => name.into(),
+        _ => stem(source).context("no file name")?,
     };
-    let allowed = |c: char| c.is_ascii_alphanumeric() || "-_.".contains(c);
-    let plain = name.replace(|c| !allowed(c), "-");
-    let file = format!("{}.{extension}", plain.trim_start_matches('.'));
-    let target = paths::models().join(&file);
-    if target.exists() {
-        let same = !convert
-            && (target.canonicalize()? == source.canonicalize()?
-                || fs::metadata(&target)?.len() == fs::metadata(source)?.len());
-        if !same {
+    let plain = name.replace(|c| !is_plain(c), "-");
+    let plain = plain.trim_start_matches('.');
+    let targets = match sources.len() {
+        count if count > 1 && !convert => numbered(plain, count, ".gguf"),
+        _ => vec![format!("{plain}.{extension}")],
+    };
+    if convert {
+        let free = !paths::models().join(&targets[0]).exists();
+        ensure!(free, "there already is a model named {}", targets[0]);
+        return converted(first, &targets[0], &name);
+    }
+    // The first one last, because it is the one that counts.
+    for (source, file) in sources.iter().zip(&targets).rev() {
+        let target = paths::models().join(file);
+        if !target.exists() {
+            place(file, |part| {
+                fs::copy(source, part).context("copying the model")?;
+                Ok(())
+            })?;
+        } else if target.canonicalize()? != source.canonicalize()?
+            && fs::metadata(&target)?.len() != fs::metadata(source)?.len()
+        {
             bail!("there already is a model named {file}; rename or delete one of them first");
         }
-    } else {
-        fs::create_dir_all(paths::models())?;
-        let part = paths::models().join(format!("{file}.part"));
-        let written = if convert {
-            convert::to_gguf(source, &part, &name)
-        } else {
-            let copied = fs::copy(source, &part).context("copying the model");
-            copied.map(drop)
-        };
-        written
-            .and_then(|_| Ok(fs::rename(&part, &target)?))
-            .inspect_err(|_| drop(fs::remove_file(&part)))?;
     }
-    find(&file)
+    find(&targets[0])
+}
+
+/// Let `write` make a file in the models folder. It only gets its name when it is complete.
+fn place(file: &str, write: impl FnOnce(&Path) -> Result<()>) -> Result<()> {
+    fs::create_dir_all(paths::models())?;
+    let part = paths::models().join(format!("{file}.part"));
+    write(&part)
+        .and_then(|_| Ok(fs::rename(&part, paths::models().join(file))?))
+        .inspect_err(|_| drop(fs::remove_file(&part)))
+}
+
+fn converted(source: &Path, file: &str, name: &str) -> Result<Model> {
+    place(file, |part| convert::to_gguf(source, part, name))?;
+    find(file)
+}
+
+fn stem(path: &Path) -> Option<String> {
+    Some(path.file_stem()?.to_string_lossy().into_owned())
 }
 
 /// Safetensors files are mostly called "model", so the folder has the better name.
 fn folder_name(source: &Path) -> Option<String> {
-    let name = |path: &Path| Some(path.file_stem()?.to_string_lossy().into_owned());
-    let stem = name(source)?;
+    let stem = stem(source)?;
     if !stem.starts_with("model") {
         return Some(stem);
     }
@@ -270,27 +472,6 @@ fn folder_name(source: &Path) -> Option<String> {
         Some(dir.rsplit("--").next()?.to_string())
     });
     cached.or_else(|| Some(folder.file_name()?.to_string_lossy().into_owned()))
-}
-
-fn agent() -> ureq::Agent {
-    // Fails when it is already installed, which is fine.
-    let _ = rustls::crypto::ring::default_provider().install_default();
-    ureq::Agent::config_builder()
-        .timeout_connect(Some(Duration::from_secs(15)))
-        .timeout_recv_response(Some(Duration::from_secs(30)))
-        .user_agent("localwhisper")
-        .build()
-        .into()
-}
-
-/// Hugging Face, or the mirror named in the usual `HF_ENDPOINT` variable.
-fn hub() -> String {
-    std::env::var("HF_ENDPOINT")
-        .ok()
-        .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| "https://huggingface.co".into())
-        .trim_end_matches('/')
-        .to_string()
 }
 
 fn sha256(path: &Path) -> Result<String> {
@@ -306,75 +487,54 @@ fn sha256(path: &Path) -> Result<String> {
     }
 }
 
-/// Download with resume, verify the checksum, then move into place. An existing file stays
-/// usable until the new one is complete.
+/// Download a model. An existing file stays usable until the new one is complete.
 pub fn download(
     model: &Model,
     cancel: &AtomicBool,
     mut progress: impl FnMut(u64, u64),
 ) -> Result<()> {
-    if model.repo.is_empty() || !is_plain_name(&model.file) {
+    let whole = Part {
+        path: model.file.clone(),
+        size: model.size,
+        sha256: model.sha256.clone(),
+    };
+    let parts = match model.parts.as_slice() {
+        [] => std::slice::from_ref(&whole),
+        parts => parts,
+    };
+    if model.repo.is_empty() || !is_plain_name(&model.file) || !parts.iter().all(Part::is_safe) {
         bail!("{} has no download source", model.file);
     }
-    fs::create_dir_all(paths::models())?;
-    // The checksum in the name keeps a half-finished old version from mixing with a new one.
-    let part = paths::models().join(format!("{}.{:.8}.part", model.file, model.sha256));
-    let mut out = OpenOptions::new()
-        .create(true)
-        .append(true)
-        .read(true)
-        .open(&part)?;
-    let mut done = out.metadata()?.len();
-    if done > model.size {
-        out.set_len(0)?;
-        done = 0;
+    let converts = model.converts();
+    let folder = match converts {
+        true => paths::models().join(format!("{}.download", model.file)),
+        false => paths::models(),
+    };
+    fs::create_dir_all(&folder)?;
+    let mut before = 0;
+    let mut arrived = Vec::new();
+    for part in parts {
+        let path = part.download(&model.repo, &folder, cancel, |done| {
+            progress(before + done, model.size)
+        })?;
+        arrived.push(path);
+        before += part.size;
     }
-    if done < model.size {
-        let url = format!("{}/{}/resolve/main/{}", hub(), model.repo, model.file);
-        let mut request = agent().get(&url);
-        if done > 0 {
-            request = request.header("Range", format!("bytes={done}-"));
-        }
-        let response = request
-            .call()
-            .with_context(|| format!("downloading {}", model.file))?;
-        if done > 0 && response.status() != 206 {
-            out.set_len(0)?;
-            done = 0;
-        }
-        out.seek(SeekFrom::End(0))?;
-        let mut body = response.into_body().into_reader();
-        let mut buf = vec![0; 1 << 18];
-        loop {
-            if cancel.load(Ordering::Relaxed) {
-                bail!("download cancelled");
-            }
-            let n = body
-                .read(&mut buf)
-                .context("the connection dropped; try again to resume")?;
-            if n == 0 {
-                break;
-            }
-            out.write_all(&buf[..n])?;
-            done += n as u64;
-            if done > model.size {
-                break;
-            }
-            progress(done, model.size);
-        }
-        out.sync_all()?;
+    let names = match converts {
+        true => parts.iter().map(|part| part.name().to_string()).collect(),
+        false => self::parts(&model.file),
+    };
+    ensure!(names.len() == arrived.len(), "an odd number of files");
+    // The first one last, because it is the one that counts.
+    for (path, name) in arrived.iter().zip(&names).rev() {
+        fs::rename(path, folder.join(name))?;
     }
-    if done < model.size {
-        bail!("the connection dropped; try again to resume");
+    if converts {
+        let name = model.file.trim_end_matches(".gguf");
+        let result = converted(&folder.join(&names[0]), &model.file, name);
+        fs::remove_dir_all(&folder)?;
+        result?;
     }
-    if sha256(&part)? != model.sha256 {
-        fs::remove_file(&part)?;
-        bail!(
-            "{} failed its checksum and was deleted; try again",
-            model.file
-        );
-    }
-    fs::rename(&part, model.path())?;
     Ok(())
 }
 
@@ -390,14 +550,15 @@ pub struct Updates {
 pub fn check_updates() -> Result<Updates> {
     let mut remote = Vec::new();
     for repo in [WHISPER_REPO, COHERE_REPO, VAD_REPO, EDITOR_REPO] {
-        let url = format!("{}/api/models/{repo}/tree/main", hub());
-        let json: serde_json::Value = agent()
-            .get(&url)
-            .call()
-            .context("could not reach Hugging Face")?
-            .body_mut()
-            .read_json()?;
-        remote.extend(parse_tree(repo, &json));
+        let files = hub::files(repo)?.into_iter();
+        let files = files.filter(|f| is_plain_name(&f.path) && !f.sha256.is_empty());
+        remote.extend(files.map(|f| Model {
+            repo: repo.into(),
+            file: f.path,
+            size: f.size,
+            sha256: f.sha256,
+            parts: Vec::new(),
+        }));
     }
     let known = catalog();
     let current: Vec<Model> = remote
@@ -421,21 +582,6 @@ pub fn check_updates() -> Result<Updates> {
     Ok(updates)
 }
 
-fn parse_tree(repo: &str, json: &serde_json::Value) -> Vec<Model> {
-    json.as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(|f| {
-            Some(Model {
-                repo: repo.into(),
-                file: f["path"].as_str().filter(|p| is_plain_name(p))?.into(),
-                size: f["size"].as_u64()?,
-                sha256: f["lfs"]["oid"].as_str()?.into(),
-            })
-        })
-        .collect()
-}
-
 /// Successors of Whisper Large v3 Turbo.
 fn is_newer_generation(file: &str) -> bool {
     Regex::new(r"^ggml-large-v(\d+)-turbo-q5_0\.bin$")
@@ -447,12 +593,19 @@ fn is_newer_generation(file: &str) -> bool {
 
 #[cfg(test)]
 #[test]
-fn remote_names_cannot_escape_the_folder() {
-    let json = serde_json::json!([
-        {"path": "../ggml-evil.bin", "size": 1, "lfs": {"oid": "x"}},
-        {"path": "ggml-a/../../b.gguf", "size": 1, "lfs": {"oid": "x"}},
-        {"path": "ggml-ok.bin", "size": 1, "lfs": {"oid": "x"}},
-    ]);
-    let files: Vec<_> = parse_tree("r", &json).into_iter().map(|m| m.file).collect();
-    assert_eq!(files, ["ggml-ok.bin"]);
+fn split_models() {
+    let all = ["a-00001-of-00002.gguf", "a-00002-of-00002.gguf"];
+    assert_eq!(parts(all[1]), all);
+    assert_eq!(parts("a.gguf"), ["a.gguf"]);
+    let part = |path: &str| Part {
+        path: path.into(),
+        size: 1,
+        sha256: String::new(),
+    };
+    let file = |paths: &[&str]| {
+        Model::remote("x/new", "new", paths.iter().copied().map(part).collect()).file
+    };
+    assert_eq!(file(&all), "new-00001-of-00002.gguf");
+    assert_eq!(file(&["Q4/a-Q4_K_M.gguf"]), "new.gguf");
+    assert_eq!(file(&["model.safetensors", "config.json"]), "new.gguf");
 }

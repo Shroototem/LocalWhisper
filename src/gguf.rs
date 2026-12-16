@@ -2,9 +2,7 @@
 
 use crate::models::Kind;
 use anyhow::{Result, bail, ensure};
-use std::fs::File;
-use std::io::{BufReader, Read, Seek, SeekFrom};
-use std::path::Path;
+use std::io::Read;
 
 /// The speech recognition models of transcribe.cpp, which is also what its files call them.
 const VOICE: [&str; 19] = [
@@ -29,7 +27,8 @@ const VOICE: [&str; 19] = [
     "whisper",
 ];
 /// Files that are only a part of a model, or do something else.
-const NEITHER: [&str; 8] = [
+const NEITHER: [&str; 9] = [
+    "asr",
     "clip",
     "ecapa_tdnn",
     "nemotron3_diar",
@@ -40,39 +39,43 @@ const NEITHER: [&str; 8] = [
     "t5encoder",
 ];
 
-/// `None` if it can neither transcribe nor edit.
-pub fn kind(path: &Path) -> Result<Option<Kind>> {
-    let architecture = architecture(path)?;
-    Ok(if VOICE.contains(&architecture.as_str()) {
-        Some(Kind::Voice)
-    } else if NEITHER.contains(&architecture.as_str()) {
-        None
-    } else {
-        Some(Kind::Text)
-    })
+/// `None` if it can neither transcribe nor edit. Reads no more than it needs.
+pub fn kind(mut file: impl Read) -> Result<Option<Kind>> {
+    let file = &mut file;
+    let mut magic = [0; 4];
+    file.read_exact(&mut magic)?;
+    ensure!(&magic == b"GGUF", "not a GGUF file");
+    ensure!(number(file, 4)? >= 2, "this GGUF file is too old");
+    let _tensors = number(file, 8)?;
+    let mut architecture = None;
+    for _ in 0..number(file, 8)? {
+        let name = text(file)?;
+        let kind = number(file, 4)? as u32;
+        if name == "general.architecture" && kind == TEXT {
+            architecture = Some(text(file)?);
+            continue;
+        }
+        let shared = ["general.", "tokenizer.", "split."];
+        if let Some(architecture) = &architecture
+            && !shared.iter().any(|group| name.starts_with(group))
+        {
+            let architecture = architecture.as_str();
+            return Ok(if VOICE.contains(&architecture) {
+                // Other programs have files for the same models, but call their settings otherwise.
+                name.starts_with("stt.").then_some(Kind::Voice)
+            } else if NEITHER.contains(&architecture) {
+                None
+            } else {
+                Some(Kind::Text)
+            });
+        }
+        skip(file, kind)?;
+    }
+    bail!("the file does not say what kind of model it is")
 }
 
 const TEXT: u32 = 8;
 const LIST: u32 = 9;
-
-/// The first entry in every file that follows the rules, so this is quick.
-fn architecture(path: &Path) -> Result<String> {
-    let mut file = BufReader::new(File::open(path)?);
-    let mut magic = [0; 4];
-    file.read_exact(&mut magic)?;
-    ensure!(&magic == b"GGUF", "not a GGUF file");
-    ensure!(number(&mut file, 4)? >= 2, "this GGUF file is too old");
-    let _tensors = number(&mut file, 8)?;
-    for _ in 0..number(&mut file, 8)? {
-        let name = text(&mut file)?;
-        let kind = number(&mut file, 4)? as u32;
-        if name == "general.architecture" && kind == TEXT {
-            return text(&mut file);
-        }
-        skip(&mut file, kind)?;
-    }
-    bail!("the file does not say what kind of model it is")
-}
 
 fn number(file: &mut impl Read, bytes: usize) -> Result<u64> {
     let mut value = [0; 8];
@@ -88,7 +91,7 @@ fn text(file: &mut impl Read) -> Result<String> {
     Ok(String::from_utf8_lossy(&value).into_owned())
 }
 
-fn skip(file: &mut BufReader<File>, kind: u32) -> Result<()> {
+fn skip(file: &mut impl Read, kind: u32) -> Result<()> {
     let length = match kind {
         0 | 1 | 7 => 1,
         2 | 3 => 2,
@@ -105,10 +108,7 @@ fn skip(file: &mut BufReader<File>, kind: u32) -> Result<()> {
         }
         _ => bail!("the file is damaged"),
     };
-    match i64::try_from(length) {
-        Ok(length) => file.seek_relative(length)?,
-        Err(_) => drop(file.seek(SeekFrom::End(0))?),
-    }
+    std::io::copy(&mut file.take(length), &mut std::io::sink())?;
     Ok(())
 }
 

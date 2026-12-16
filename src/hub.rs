@@ -1,0 +1,300 @@
+//! Finds the files of a model on Hugging Face from nothing but its name. Only ever used when the
+//! user asks.
+
+use crate::models::{self, Kind, Model, Part};
+use crate::{convert, gguf};
+use anyhow::{Context, Result, bail, ensure};
+use serde_json::Value as Json;
+use std::io::{BufReader, Read};
+use std::time::Duration;
+
+/// They make transcribe.cpp, so their voice models are sure to work.
+const TRUSTED: &str = "handy-computer/";
+/// What to suggest, best first: a good balance of size and quality.
+const BEST: [&str; 9] = [
+    "Q4_K_M", "Q5_K_M", "Q5_0", "Q5_1", "Q4_K", "Q6_K", "Q8_0", "Q4_0", "F16",
+];
+
+/// What can be downloaded for a name.
+pub struct Offer {
+    /// The page the files are on, which can be another one than was asked for.
+    pub repo: String,
+    /// The page that was asked for, if it has nothing that works.
+    pub instead_of: Option<String>,
+    pub kind: Kind,
+    pub files: Vec<Model>,
+    pub best: usize,
+}
+
+/// Hugging Face, or the mirror named in the usual `HF_ENDPOINT` variable.
+fn site() -> String {
+    std::env::var("HF_ENDPOINT")
+        .ok()
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "https://huggingface.co".into())
+        .trim_end_matches('/')
+        .to_string()
+}
+
+/// Ask for a page or file, from byte `from` on.
+pub fn get(path: &str, from: u64) -> Result<ureq::http::Response<ureq::Body>> {
+    // Fails when it is already installed, which is fine.
+    let _ = rustls::crypto::ring::default_provider().install_default();
+    let agent: ureq::Agent = ureq::Agent::config_builder()
+        .timeout_connect(Some(Duration::from_secs(15)))
+        .timeout_recv_response(Some(Duration::from_secs(30)))
+        .user_agent("localwhisper")
+        .build()
+        .into();
+    let mut request = agent.get(format!("{}/{path}", site()));
+    if from > 0 {
+        request = request.header("Range", format!("bytes={from}-"));
+    }
+    match request.call() {
+        Err(ureq::Error::StatusCode(401 | 403 | 404)) => bail!(
+            "Hugging Face does not have that, or only for people who signed in and accepted its terms"
+        ),
+        other => other.context("could not reach Hugging Face"),
+    }
+}
+
+/// The address of a file, for [`get`].
+pub fn file(repo: &str, path: &str) -> String {
+    format!("{repo}/resolve/main/{path}")
+}
+
+fn json(path: &str) -> Result<Json> {
+    Ok(get(path, 0)?.body_mut().read_json()?)
+}
+
+/// Everything on the page of a model.
+pub fn files(repo: &str) -> Result<Vec<Part>> {
+    let list = json(&format!("api/models/{repo}/tree/main?recursive=true"))?;
+    Ok(parse_tree(&list))
+}
+
+fn parse_tree(list: &Json) -> Vec<Part> {
+    let files = list.as_array().into_iter().flatten();
+    files
+        .filter_map(|f| {
+            Some(Part {
+                path: f["path"].as_str()?.into(),
+                size: f["size"].as_u64()?,
+                // Small files have none.
+                sha256: f["lfs"]["oid"].as_str().unwrap_or_default().into(),
+            })
+        })
+        .filter(Part::is_safe)
+        .collect()
+}
+
+/// `owner/name`, or the address of its page. An address can also point at one of the files.
+fn parse(pasted: &str) -> Option<(String, Option<String>)> {
+    let text = pasted.trim_matches(|c: char| c.is_whitespace() || "\"'`".contains(c));
+    let text = text.split(['?', '#']).next()?.trim_end_matches('/');
+    let bare = text
+        .trim_start_matches("https://")
+        .trim_start_matches("www.");
+    let hosts = ["huggingface.co/", "hf.co/"];
+    let page = hosts.iter().find_map(|host| bare.strip_prefix(host));
+    let mut parts = page.unwrap_or(text).split('/');
+    let repo = [parts.next()?, parts.next()?];
+    let rest: Vec<_> = parts.collect();
+    if !repo.iter().all(|part| models::is_safe(part)) || page.is_none() && !rest.is_empty() {
+        return None;
+    }
+    let file = match rest.as_slice() {
+        ["blob" | "resolve", _, file @ ..] if !file.is_empty() => Some(file.join("/")),
+        _ => None,
+    };
+    Some((repo.join("/"), file))
+}
+
+/// Whether this looks like the name of a model on Hugging Face.
+pub fn is_name(text: &str) -> bool {
+    parse(text).is_some()
+}
+
+/// Look up what was pasted.
+pub fn look(pasted: &str) -> Result<Offer> {
+    let (repo, file) = parse(pasted).context(
+        "that is not the name of a model on Hugging Face, such as nvidia/parakeet-tdt-0.6b-v3",
+    )?;
+    let name = repo.split('/').next_back().unwrap_or_default();
+    let name = match name.to_lowercase().strip_suffix("-gguf") {
+        Some(short) => &name[..short.len()],
+        None => name,
+    };
+    // Such a page shows its list of files to everyone. Its terms are for the user to accept, so do
+    // not look for copies elsewhere either.
+    let page = json(&format!("api/models/{repo}"))?;
+    ensure!(
+        matches!(page["gated"], Json::Null | Json::Bool(false)),
+        "{repo} is only for people who accepted its terms on Hugging Face; download it there, then \
+         use \"Add your own...\""
+    );
+    let here = files(&repo)?;
+    if let Some(offer) = ready_made(&repo, name, &here, file.as_deref())? {
+        return Ok(offer);
+    }
+    if let Some((model, kind)) = convertible(&repo, name, &here)? {
+        let files = vec![model];
+        return Ok(Offer {
+            repo,
+            instead_of: None,
+            kind,
+            files,
+            best: 0,
+        });
+    }
+    for other in versions(&repo)? {
+        // One that went away or makes no sense is no reason to give up.
+        if let Ok(files) = files(&other)
+            && let Ok(Some(offer)) = ready_made(&other, name, &files, None)
+        {
+            return Ok(Offer {
+                instead_of: Some(repo),
+                ..offer
+            });
+        }
+    }
+    bail!("{repo} has no files that LocalWhisper can use, and no GGUF version that works was found")
+}
+
+/// Other people's GGUF versions of a model, the most popular first.
+fn versions(repo: &str) -> Result<Vec<String>> {
+    let list = json(&format!(
+        "api/models?filter=base_model:quantized:{repo}&filter=gguf&sort=downloads&direction=-1&limit=8"
+    ))?;
+    let names = list.as_array().into_iter().flatten();
+    let names = names.filter_map(|m| Some(parse(m["id"].as_str()?)?.0));
+    let mut names: Vec<_> = names.collect();
+    let owner = repo.split_inclusive('/').next().unwrap_or_default();
+    names.sort_by_key(|n| !(n.starts_with(TRUSTED) || n.starts_with(owner)));
+    Ok(names)
+}
+
+/// The GGUF and whisper.cpp files of a page, if this program can use them.
+fn ready_made(repo: &str, name: &str, all: &[Part], only: Option<&str>) -> Result<Option<Offer>> {
+    let mut files = Vec::new();
+    for first in all {
+        let file = first.name();
+        let whisper = file.starts_with("ggml-") && file.ends_with(".bin");
+        // These only help other files.
+        let helper = ["mmproj", "imatrix"].iter().any(|h| file.contains(h));
+        let parts = models::parts(&first.path);
+        if !(file.ends_with(".gguf") || whisper) || helper || parts[0] != first.path {
+            continue;
+        }
+        if only.is_some_and(|path| !parts.iter().any(|part| part == path)) {
+            continue;
+        }
+        let parts = parts
+            .iter()
+            .map(|path| all.iter().find(|f| f.path == *path));
+        // Skip it if a part is missing.
+        if let Some(parts) = parts.map(Option::<&Part>::cloned).collect() {
+            files.push(Model::remote(repo, name, parts));
+        }
+    }
+    let rank = |model: &Model| {
+        let file = model.parts[0].name().to_uppercase();
+        let place = BEST.iter().position(|kind| file.contains(kind));
+        (place.unwrap_or(BEST.len()), model.size)
+    };
+    files.sort_by_key(|model| model.size);
+    let Some(best) = (0..files.len()).min_by_key(|&i| rank(&files[i])) else {
+        return Ok(None);
+    };
+    // All files of a page are made for the same program, so one tells enough.
+    Ok(kind(&files[best])?.map(|kind| Offer {
+        repo: repo.into(),
+        instead_of: None,
+        kind,
+        files,
+        best,
+    }))
+}
+
+/// Read only the start of a file, to see what it is for.
+fn kind(model: &Model) -> Result<Option<Kind>> {
+    let first = &model.parts[0].path;
+    let answer = get(&file(&model.repo, first), 0)?;
+    let mut start = BufReader::new(answer.into_body().into_reader());
+    if first.ends_with(".bin") {
+        let mut magic = [0; 4];
+        start.read_exact(&mut magic)?;
+        return Ok((&magic == b"lmgg").then_some(Kind::Voice));
+    }
+    let kind = gguf::kind(start)?;
+    ensure!(
+        kind != Some(Kind::Voice) || model.parts.len() == 1,
+        "voice models in several GGUF files are not supported"
+    );
+    Ok(kind)
+}
+
+/// A safetensors model that can be turned into GGUF, with the files that belong to it.
+fn convertible(repo: &str, name: &str, all: &[Part]) -> Result<Option<(Model, Kind)>> {
+    let whole = all.iter().find(|f| f.path == "model.safetensors");
+    let first = whole.or_else(|| {
+        let mut files = all.iter();
+        files.find(|f| f.path.starts_with("model-00001-of-") && f.path.ends_with(".safetensors"))
+    });
+    let Some(first) = first.filter(|_| all.iter().any(|f| f.path == "config.json")) else {
+        return Ok(None);
+    };
+    let kind = match convert::check(&json(&file(repo, "config.json"))?) {
+        Ok("qwen2" | "qwen3") => Kind::Text,
+        Ok(_) => Kind::Voice,
+        Err(_) => return Ok(None),
+    };
+    let mut parts = Vec::new();
+    for path in models::parts(&first.path) {
+        let part = all.iter().find(|f| f.path == path);
+        parts.push(part.context("a part of this model is missing")?.clone());
+    }
+    let extra = |f: &&Part| {
+        !f.path.contains('/') && (f.path.ends_with(".json") || f.path == "chat_template.jinja")
+    };
+    parts.extend(all.iter().filter(extra).cloned());
+    Ok(Some((Model::remote(repo, name, parts), kind)))
+}
+
+#[cfg(test)]
+#[test]
+fn pasted_names() {
+    let repo = |text: &str| parse(text).map(|(repo, _)| repo);
+    let name = Some("nvidia/parakeet-tdt-0.6b-v3".to_string());
+    for text in [
+        "nvidia/parakeet-tdt-0.6b-v3",
+        " \"nvidia/parakeet-tdt-0.6b-v3\"\n",
+        "https://huggingface.co/nvidia/parakeet-tdt-0.6b-v3/tree/main?x=y",
+    ] {
+        assert_eq!(repo(text), name);
+    }
+    for text in [
+        "parakeet",
+        "../secret",
+        "/etc/passwd",
+        "a/b/c",
+        "https://example.com/a/b",
+    ] {
+        assert_eq!(repo(text), None, "{text}");
+    }
+    let (_, file) = parse("https://huggingface.co/a/b/blob/main/x/y.gguf").unwrap();
+    assert_eq!(file.as_deref(), Some("x/y.gguf"));
+}
+
+#[cfg(test)]
+#[test]
+fn remote_names_cannot_escape_the_folder() {
+    let list = serde_json::json!([
+        {"path": "../ggml-evil.bin", "size": 1},
+        {"path": "ggml-a/../../b.gguf", "size": 1},
+        {"path": "/b.gguf", "size": 1},
+        {"path": "Q4/ok.gguf", "size": 1},
+    ]);
+    let files: Vec<_> = parse_tree(&list).into_iter().map(|f| f.path).collect();
+    assert_eq!(files, ["Q4/ok.gguf"]);
+}

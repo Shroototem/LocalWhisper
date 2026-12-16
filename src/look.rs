@@ -272,6 +272,39 @@ pub fn switch(ui: &mut Ui, p: Palette, label: &str, on: &mut bool) -> Response {
     response.on_hover_cursor(CursorIcon::PointingHand)
 }
 
+/// A button with a trash can. The fonts have no such sign.
+pub fn trash(ui: &mut Ui, p: Palette, enabled: bool) -> Response {
+    let sense = if enabled {
+        Sense::click()
+    } else {
+        Sense::hover()
+    };
+    let button = ui.add_enabled_ui(enabled, |ui| {
+        ui.allocate_exact_size(vec2(30.0, 30.0), sense)
+    });
+    let (rect, response) = button.inner;
+    response.widget_info(|| WidgetInfo::labeled(Role::Button, enabled, "Delete"));
+    let color = match (enabled, response.hovered() || response.has_focus()) {
+        (false, _) => p.weak.gamma_multiply(0.4),
+        (true, false) => p.weak,
+        (true, true) => {
+            ui.painter().rect_filled(rect, 8.0, p.hover);
+            p.danger
+        }
+    };
+    let at = |x: f32, y: f32| rect.center() + vec2(x, y);
+    for line in [
+        vec![at(-6.5, -4.5), at(6.5, -4.5)],
+        vec![at(-2.5, -4.5), at(-2.5, -7.0), at(2.5, -7.0), at(2.5, -4.5)],
+        vec![at(-5.0, -4.5), at(-4.2, 7.0), at(4.2, 7.0), at(5.0, -4.5)],
+        vec![at(-1.6, -1.5), at(-1.4, 4.0)],
+        vec![at(1.6, -1.5), at(1.4, 4.0)],
+    ] {
+        ui.painter().line(line, Stroke::new(1.3, color));
+    }
+    response
+}
+
 /// One entry of the list on the left.
 pub fn tab(ui: &mut Ui, p: Palette, name: &str, chosen: bool) -> bool {
     let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), 34.0), Sense::click());

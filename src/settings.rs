@@ -3,16 +3,17 @@
 
 use crate::capture::{Capture, Pressed};
 use crate::config::{Config, Method};
-use crate::daemon::{self, State};
+use crate::daemon::{self, Choice, State};
+use crate::hub::{self, Offer};
 use crate::look::{self, Palette, card};
 use crate::models::Kind;
 use crate::{audio, autostart, keys, pick, stt};
-use anyhow::{Result, anyhow};
+use anyhow::{Result, anyhow, ensure};
 use eframe::egui::{
     self, Button, ComboBox, DragValue, Event, Frame, Label, Margin, RichText, ScrollArea, Stroke,
     TextEdit, Ui, ViewportBuilder,
 };
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::Thread;
 use std::time::{Duration, Instant};
@@ -89,6 +90,14 @@ struct App {
     microphones: Arc<Mutex<Vec<String>>>,
     /// What went wrong in a background thread.
     trouble: Arc<Mutex<Option<String>>>,
+    /// Asking whether to delete this model.
+    deleting: Option<Choice>,
+    /// Asking for the name of such a model on Hugging Face.
+    pasting: Option<Kind>,
+    pasted: String,
+    looking: Arc<AtomicBool>,
+    /// The files it has, to pick one from.
+    offer: Arc<Mutex<Option<Offer>>>,
     languages: Vec<(String, String)>,
     error: Option<String>,
     news: News,
@@ -126,6 +135,11 @@ impl App {
             replacements: Vec::new(),
             microphones,
             trouble: Default::default(),
+            deleting: None,
+            pasting: None,
+            pasted: String::new(),
+            looking: Default::default(),
+            offer: Default::default(),
             languages,
             error: None,
             news,
@@ -255,7 +269,9 @@ impl eframe::App for App {
             });
         let body = Frame::new().fill(p.back).inner_margin(Margin::same(20));
         egui::CentralPanel::default().frame(body).show(ui, |ui| {
-            if let Some(error) = self.error.clone() {
+            if let Some(error) = self.error.clone()
+                && self.pasting.is_none()
+            {
                 self.error_bar(ui, &error);
             }
             let area = ScrollArea::vertical().auto_shrink(false);
@@ -266,6 +282,9 @@ impl eframe::App for App {
                     Page::Text => self.text(ui),
                 });
         });
+        self.delete_window(ui.ctx());
+        self.paste_window(ui.ctx());
+        self.offer_window(ui.ctx());
         self.commit_when_settled(ui.ctx());
     }
 
@@ -490,9 +509,16 @@ impl App {
         };
         card(ui, p, |card| {
             card.row(title, hint, |ui| {
-                if ui.button("Add your own...").clicked() {
-                    self.add_model(ui.ctx(), kind);
-                }
+                ui.menu_button("Add your own...", |ui| {
+                    if ui.button("Choose a file...").clicked() {
+                        self.add_model(ui.ctx(), kind);
+                    }
+                    if ui.button("Paste a Hugging Face name...").clicked() {
+                        self.error = None;
+                        self.pasted.clear();
+                        self.pasting = Some(kind);
+                    }
+                });
             });
             card.wide(|ui| {
                 let models = self.state.models.iter().filter(|m| m.kind == kind);
@@ -502,24 +528,55 @@ impl App {
                 };
                 let shown = models.clone().find(|m| m.file == *file);
                 let shown = shown.map_or(file.as_str(), |m| &m.label).to_string();
-                let list = combo(title, &shown).width(ui.available_width());
+                let width = ui.available_width();
+                let list = combo(title, &shown).width(width);
                 list.show_ui(ui, |ui| {
+                    ui.set_max_width(width - ui.spacing().menu_margin.sum().x);
                     for m in models {
                         let label = match m.installed {
                             true => m.label.clone(),
                             false => format!("{} - will be downloaded", m.label),
                         };
-                        ui.selectable_value(file, m.file.clone(), label);
+                        ui.horizontal(|ui| {
+                            let chosen = m.file == *file;
+                            // The empty text on the right puts the label on the left.
+                            let row = Button::selectable(chosen, label).truncate().right_text("");
+                            let trash = if m.installed { 40.0 } else { 0.0 };
+                            let width = ui.available_width() - trash;
+                            if ui.add_sized([width, 30.0], row).clicked() {
+                                file.clone_from(&m.file);
+                            }
+                            if m.installed {
+                                let trash = look::trash(ui, p, !chosen);
+                                let hint = "In use. Pick another model first.";
+                                if trash
+                                    .on_hover_text("Delete")
+                                    .on_disabled_hover_text(hint)
+                                    .clicked()
+                                {
+                                    self.deleting = Some(m.clone());
+                                }
+                            }
+                        });
                     }
                 });
             });
         });
     }
 
-    /// Ask for a file without holding up the window.
-    fn add_model(&self, ctx: &egui::Context, kind: Kind) {
+    /// Do something that takes time without holding up the window.
+    fn background(&self, ctx: &egui::Context, work: impl FnOnce() -> Result<()> + Send + 'static) {
         let (trouble, ctx) = (self.trouble.clone(), ctx.clone());
         std::thread::spawn(move || {
+            if let Err(e) = work() {
+                *trouble.lock().unwrap() = Some(format!("{e:#}"));
+            }
+            ctx.request_repaint();
+        });
+    }
+
+    fn add_model(&self, ctx: &egui::Context, kind: Kind) {
+        self.background(ctx, move || {
             let picked = match kind {
                 Kind::Voice => pick::file(
                     "Add a voice model",
@@ -532,15 +589,184 @@ impl App {
                     &["*.gguf", "*.safetensors"],
                 ),
             };
-            let result = picked.and_then(|path| match path {
+            match picked? {
                 Some(path) => daemon::send(&format!("add-model {}", path.display())).map(drop),
                 None => Ok(()),
-            });
-            if let Err(e) = result {
-                *trouble.lock().unwrap() = Some(format!("{e:#}"));
-                ctx.request_repaint();
             }
         });
+    }
+
+    /// A window on top of the settings. `false` when it is to be closed.
+    fn on_top(&self, ctx: &egui::Context, title: &str, add: impl FnOnce(&mut Ui)) -> bool {
+        let p = self.palette;
+        let frame = Frame::new()
+            .fill(p.card)
+            .stroke(Stroke::new(1.0, p.hover))
+            .corner_radius(12.0)
+            .inner_margin(Margin::same(20));
+        let window = egui::Modal::new(egui::Id::unique("on top")).frame(frame);
+        let shown = window.show(ctx, |ui| {
+            ui.set_width(480.0);
+            ui.spacing_mut().item_spacing.y = 4.0;
+            ui.label(RichText::new(title).size(16.0));
+            add(ui);
+        });
+        !shown.should_close()
+    }
+
+    /// "Cancel" and one other button. Says which was clicked.
+    fn answer(&self, ui: &mut Ui, label: &str, ready: bool) -> Option<bool> {
+        let p = self.palette;
+        ui.add_space(6.0);
+        let row = egui::vec2(ui.available_width(), 34.0);
+        let right = egui::Layout::right_to_left(egui::Align::Center);
+        let buttons = ui.allocate_ui_with_layout(row, right, |ui| {
+            let go = Button::new(RichText::new(label).color(p.on_accent)).fill(p.accent);
+            let go = ui.add_enabled(ready, go).clicked();
+            let cancel = ui.button("Cancel").clicked();
+            (go || cancel).then_some(go)
+        });
+        buttons.inner
+    }
+
+    fn delete_window(&mut self, ctx: &egui::Context) {
+        let Some(model) = self.deleting.take() else {
+            return;
+        };
+        let mut answer = None;
+        let open = self.on_top(ctx, "Are you sure?", |ui| {
+            ui.add(Label::new(format!("This deletes {}.", model.label)).wrap());
+            let hint = match model.own {
+                true => "You added this one yourself. This cannot be undone.",
+                false => "You can download it again later.",
+            };
+            ui.label(RichText::new(hint).small().color(self.palette.weak));
+            answer = self.answer(ui, "Delete", true);
+        });
+        match answer {
+            Some(true) => drop(self.tell(&format!("delete-model {}", model.file))),
+            None if open => self.deleting = Some(model),
+            _ => {}
+        }
+    }
+
+    fn paste_window(&mut self, ctx: &egui::Context) {
+        let Some(kind) = self.pasting else { return };
+        if self.offer.lock().unwrap().is_some() {
+            return;
+        }
+        let (title, example) = match kind {
+            Kind::Voice => ("Add a voice model", "nvidia/parakeet-tdt-0.6b-v3"),
+            Kind::Text => ("Add a text model", "Qwen/Qwen3-4B-GGUF"),
+        };
+        let p = self.palette;
+        let looking = self.looking.load(Ordering::SeqCst);
+        let mut pasted = std::mem::take(&mut self.pasted);
+        let mut answer = None;
+        let open = self.on_top(ctx, title, |ui| {
+            let hint = "Paste its name from Hugging Face.";
+            ui.label(RichText::new(hint).small().color(p.weak));
+            ui.add_space(6.0);
+            let name = TextEdit::singleline(&mut pasted)
+                .desired_width(f32::INFINITY)
+                .margin(Margin::symmetric(10, 6))
+                .hint_text(example);
+            let name = ui.add_enabled(!looking, name);
+            let enter = name.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+            if !looking && ui.memory(|memory| memory.focused().is_none()) {
+                name.request_focus();
+            }
+            if let Some(error) = &self.error {
+                ui.add(Label::new(RichText::new(error).small().color(p.danger)).wrap());
+            }
+            let ready = !looking && !pasted.trim().is_empty();
+            let label = if looking { "Looking..." } else { "Show files" };
+            answer = self.answer(ui, label, ready);
+            if enter && ready {
+                answer = Some(true);
+            }
+        });
+        self.pasted = pasted;
+        match answer {
+            Some(true) => self.look(ctx, kind),
+            None if open => {}
+            _ => {
+                self.pasting = None;
+                self.error = None;
+            }
+        }
+    }
+
+    fn look(&mut self, ctx: &egui::Context, kind: Kind) {
+        self.error = None;
+        self.looking.store(true, Ordering::SeqCst);
+        let (looking, offer) = (self.looking.clone(), self.offer.clone());
+        let pasted = self.pasted.clone();
+        self.background(ctx, move || {
+            let found = hub::look(&pasted);
+            looking.store(false, Ordering::SeqCst);
+            let found = found?;
+            ensure!(
+                found.kind == kind,
+                "that is a {0} model; use \"Add your own...\" next to the {0} model",
+                match found.kind {
+                    Kind::Voice => "voice",
+                    Kind::Text => "text",
+                }
+            );
+            *offer.lock().unwrap() = Some(found);
+            Ok(())
+        });
+    }
+
+    /// The files of the model that was pasted, to pick one.
+    fn offer_window(&mut self, ctx: &egui::Context) {
+        let Some(mut offer) = self.offer.lock().unwrap().take() else {
+            return;
+        };
+        // Cancelled while it was still looking.
+        if self.pasting.is_none() {
+            return;
+        }
+        let p = self.palette;
+        let mut answer = None;
+        let open = self.on_top(ctx, "Pick a file", |ui| {
+            let hint = match &offer.instead_of {
+                Some(page) => format!("From {}. {page} has none that work here.", offer.repo),
+                None => format!("From {}", offer.repo),
+            };
+            ui.label(RichText::new(hint).small().color(p.weak));
+            ui.add_space(6.0);
+            let height = ctx.content_rect().height() - 220.0;
+            ScrollArea::vertical().max_height(height).show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                for (i, model) in offer.files.iter().enumerate() {
+                    let row = [ui.available_width(), 28.0];
+                    let chosen = i == offer.best;
+                    let file = Button::selectable(chosen, model.source()).right_text("");
+                    if ui.add_sized(row, file).clicked() {
+                        offer.best = i;
+                    }
+                }
+            });
+            ui.add_space(6.0);
+            let name = &offer.files[offer.best].file;
+            let converts = offer.files[offer.best].converts();
+            let how = if converts { "converted and " } else { "" };
+            let hint = format!("It will be {how}saved as {name}");
+            ui.label(RichText::new(hint).small().color(p.weak));
+            answer = self.answer(ui, "Download", true);
+        });
+        match answer {
+            Some(true) => {
+                let model = &offer.files[offer.best];
+                let model = serde_json::to_string(model).expect("plain data");
+                self.pasting = None;
+                self.tell(&format!("download {model}"));
+            }
+            None if open => *self.offer.lock().unwrap() = Some(offer),
+            _ => self.pasting = None,
+        }
     }
 
     fn models(&mut self, ui: &mut Ui) {
@@ -562,7 +788,10 @@ impl App {
         });
         card(ui, p, |card| {
             if let Some((label, percent)) = self.state.download.clone() {
-                let hint = format!("{percent}%");
+                let hint = match percent {
+                    100 => "Almost done...".to_string(),
+                    _ => format!("{percent}%"),
+                };
                 card.row(&format!("Downloading {label}"), &hint, |ui| {
                     if ui.button("Cancel").clicked() {
                         self.tell("cancel-download");

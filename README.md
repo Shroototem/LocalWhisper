@@ -68,8 +68,9 @@ corrections. Pick either one in the settings, under Models.
 |---|---|---|
 | Utter Dictation Cleanup, Qwen3 1.7B, Q6_K | 1.4 GB | Default |
 
-A model that is missing is downloaded when you pick it. The app never looks for updates on its own,
-only when you press "Check now" in the settings or run `./localwhisper models check`. All downloads are
+A model that is missing is downloaded when you pick it. The trash icon next to a model in the list
+deletes it, once you picked another one. The app never looks for updates on its own,
+only when you press "Check now" in the settings or run `./localwhisper models check`. All model files are
 checksum-verified.
 
 The first time a model is used after an update of the app or the graphics driver, loading it takes
@@ -77,7 +78,7 @@ longer: about 15 seconds for the text model, and 20 for Cohere Transcribe.
 
 ### Your own model
 
-Press **Add your own...** in the settings, run `./localwhisper models add FILE`, or copy the file into
+Press **Add your own...** in the settings to choose a file or paste a name from Hugging Face, run `./localwhisper models add FILE`, or copy the file into
 `models/` yourself.
 
 | Format | Voice models | Text models |
@@ -87,6 +88,17 @@ Press **Add your own...** in the settings, run `./localwhisper models add FILE`,
 | whisper.cpp (`.bin`) | Whisper | |
 
 LocalWhisper finds out by itself what a file is for.
+
+To get one from [Hugging Face](https://huggingface.co/models), paste its name, such as
+`nvidia/parakeet-tdt-0.6b-v3`, under **Add your own...** and pick one of its files. It is
+downloaded, named after the model and used at once. `./localwhisper models add NAME` does the same
+with the file marked `*`.
+
+- If the page has no files that work here, you get those of a GGUF version made by someone else. The
+  list says where they are from.
+- A text model in several parts (`-00001-of-00003`) is one entry in the list, and all parts are
+  downloaded. Voice models in several GGUF files do not work.
+- Models that ask you to accept terms first have to be downloaded on their page.
 
 - A safetensors model is converted once, to a GGUF file with 8 bits per number, which is about half
   the size or less. Keep the `.json` files from its download page next to it, and add it with the
@@ -153,7 +165,7 @@ through llama.cpp), `insert` pastes it and restores your clipboard, `daemon` tie
 For that last part the app runs as two processes of the same program: a tiny watcher and the app.
 `hotkey` gets the dictation key from KDE. `settings` is the settings window (`look` is its style,
 `capture` records a new key, `pick` asks for a file), a third process that only exists while the window is open.
-`models` downloads and lists the models, `gguf` looks into GGUF files, and `convert` makes them from
+`models` downloads and lists the models, `hub` looks them up on Hugging Face, `gguf` looks into GGUF files, and `convert` makes them from
 safetensors.
 
 The libraries in `vendor/` are copies, cut down to what this program uses:

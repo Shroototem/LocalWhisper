@@ -8,6 +8,7 @@ mod editor;
 mod gguf;
 mod history;
 mod hotkey;
+mod hub;
 mod icon;
 mod insert;
 mod keys;
@@ -82,8 +83,9 @@ enum Command {
 enum ModelCommand {
     /// Use a model, downloading it first if needed
     Use { file: String },
-    /// Copy a model of your own into models/ and use it: GGUF, safetensors or whisper.cpp (.bin)
-    Add { path: PathBuf },
+    /// Use a model of your own: a GGUF, safetensors or whisper.cpp (.bin) file, or the name of a
+    /// model on Hugging Face, such as nvidia/parakeet-tdt-0.6b-v3
+    Add { source: PathBuf },
     /// Ask Hugging Face whether newer versions exist
     Check,
     /// Check, then download newer versions of the installed models
@@ -201,8 +203,28 @@ fn model_command(action: Option<ModelCommand>) -> Result<()> {
             config::save(setting, file.as_str())?;
             println!("now using {file}");
         }
-        Some(ModelCommand::Add { path }) => {
-            let model = models::add(&path)?;
+        Some(ModelCommand::Add { source }) => {
+            let name = source.to_str().filter(|name| hub::is_name(name));
+            let model = match name.filter(|_| !source.exists()) {
+                None => models::add(&source)?,
+                Some(name) => {
+                    let mut offer = hub::look(name)?;
+                    println!("from {}", offer.repo);
+                    for (i, model) in offer.files.iter().enumerate() {
+                        let mark = if i == offer.best { "*" } else { " " };
+                        println!("{mark} {}", model.source());
+                    }
+                    let model = offer.files.swap_remove(offer.best);
+                    if daemon::running() {
+                        let model = serde_json::to_string(&model)?;
+                        return tell(&format!("download {model}"));
+                    }
+                    if !model.installed() {
+                        fetch(&model)?;
+                    }
+                    models::find(&model.file)?
+                }
+            };
             println!("added {}", model.label());
             return model_command(Some(ModelCommand::Use { file: model.file }));
         }

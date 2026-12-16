@@ -32,25 +32,33 @@ enum Numbers {
     Computed(Vec<f32>),
 }
 
-/// Write `source` to `target` as GGUF. `name` is for people.
-pub fn to_gguf(source: &Path, target: &Path, name: &str) -> Result<()> {
-    let folder = source.parent().context("no folder")?;
-    let config = json(folder, "config.json")?;
+/// What kind of model it is, if it can be converted.
+pub fn check(config: &Json) -> Result<&str> {
     ensure!(
         config["quantization_config"].is_null() && config["quantization"].is_null(),
         "this model is already compressed in a way LocalWhisper cannot read; get the original, \
          or its GGUF version"
     );
-    let all = sources(source)?;
-    let (architecture, mut values, tensors) = match config["model_type"].as_str() {
-        Some("whisper") => whisper(folder, &config, all)?,
-        Some("cohere_asr_v2") => cohere(folder, &config, all)?,
-        Some(kind @ ("qwen2" | "qwen3")) => qwen(folder, kind, &config, all)?,
+    match config["model_type"].as_str() {
+        Some(kind @ ("whisper" | "cohere_asr_v2" | "qwen2" | "qwen3")) => Ok(kind),
         other => bail!(
             "from safetensors, LocalWhisper can use Whisper, Cohere Transcribe 2, Qwen2 and Qwen3 \
              models, but this one is \"{}\"; look for its GGUF version instead",
             other.unwrap_or("unknown")
         ),
+    }
+}
+
+/// Write `source` to `target` as GGUF. `name` is for people.
+pub fn to_gguf(source: &Path, target: &Path, name: &str) -> Result<()> {
+    let folder = source.parent().context("no folder")?;
+    let config = json(folder, "config.json")?;
+    let kind = check(&config)?;
+    let all = sources(source)?;
+    let (architecture, mut values, tensors) = match kind {
+        "whisper" => whisper(folder, &config, all)?,
+        "cohere_asr_v2" => cohere(folder, &config, all)?,
+        _ => qwen(folder, kind, &config, all)?,
     };
     let mut head = vec![
         set("general.architecture", architecture),
