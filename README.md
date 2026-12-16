@@ -156,14 +156,16 @@ For that last part the app runs as two processes of the same program: a tiny wat
 `models` downloads and lists the models, `gguf` looks into GGUF files, and `convert` makes them from
 safetensors.
 
-Three libraries in `vendor/` are copies with small changes, each marked "LocalWhisper":
+The libraries in `vendor/` are copies, cut down to what this program uses:
 
-- `llama-cpp-sys-2` has only the CPU and Vulkan code, and stores its GPU programs compressed. They
+- `llama-cpp-sys-2` has only the x86 and Vulkan code for Linux, and stores its GPU programs compressed. They
   would otherwise take up 37 MB of the program. They are also kept ready-made in `shaders/`, because
   compiling them takes most of the build. If you change their source, they are compiled again, which
   needs `glslc`; `LOCALWHISPER_SAVE_SHADERS=1 ./build.sh` then stores the new ones.
 - `whisper-rs-sys` and `transcribe-cpp-sys` use the ggml library from llama.cpp instead of their own,
-  because one program can only hold one copy.
+  because one program can only hold one copy. Only the code for speech to text is left.
+- `gpu-headers` has only the declarations that the GPU code needs. After an update of llama.cpp, run
+  `vendor/gpu-headers/trim.py` on the full Vulkan and SPIR-V headers again.
 
 ## License
 

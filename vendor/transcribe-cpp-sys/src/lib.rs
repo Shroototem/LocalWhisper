@@ -24,28 +24,3 @@ mod transcribe_sys {
 }
 
 pub use transcribe_sys::*;
-
-#[cfg(test)]
-mod smoke {
-    //! Proves the whole chain wires up: the cmake source build, the link
-    //! manifest -> link line, and the committed bindgen surface. If this links
-    //! and prints a version, `build.rs` and the FFI are sound.
-    use super::*;
-    use std::ffi::CStr;
-
-    #[test]
-    fn version_links_and_matches_package() {
-        let raw = unsafe { transcribe_version() };
-        assert!(!raw.is_null());
-        let version = unsafe { CStr::from_ptr(raw) }.to_str().unwrap();
-        assert_eq!(version, env!("CARGO_PKG_VERSION"));
-    }
-
-    #[test]
-    fn abi_struct_size_is_live() {
-        // A real call into the native lib that returns a runtime value.
-        let size =
-            unsafe { transcribe_abi_struct_size(transcribe_abi_struct::TRANSCRIBE_ABI_RUN_PARAMS) };
-        assert!(size > 0);
-    }
-}

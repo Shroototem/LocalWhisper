@@ -6,7 +6,6 @@
 ** SPDX-License-Identifier: Apache-2.0 OR MIT
 */
 
-
 #ifndef VK_PLATFORM_H_
 #define VK_PLATFORM_H_
 

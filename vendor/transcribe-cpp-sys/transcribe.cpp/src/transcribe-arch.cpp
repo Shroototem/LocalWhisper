@@ -3,6 +3,7 @@
 // The registry is a function-local static array of pointers (no static-
 // initializer-order dependency on the per-family TUs, grep-able from one
 // file). Adding a family is a two-line edit plus the per-family TU.
+// LocalWhisper: the families that do not transcribe speech are not in this copy.
 
 #include "transcribe-arch.h"
 
@@ -95,26 +96,6 @@ namespace sortformer {
 extern const Arch arch;
 }
 
-namespace nemotron3_diar {
-extern const Arch arch;
-}
-
-namespace ecapa_tdnn {
-extern const Arch arch;
-}
-
-namespace silero_vad {
-extern const Arch arch;
-}
-
-namespace smart_turn {
-extern const Arch arch;
-}
-
-namespace sava {
-extern const Arch arch;
-}
-
 const Arch * find_arch(const char * name) {
     if (name == nullptr) {
         return nullptr;
@@ -130,10 +111,7 @@ const Arch * find_arch(const char * name) {
         &gigaam::arch,       &granite::arch,
         &granite_nar::arch,  &medasr::arch,
         &moss::arch,         &sortformer::arch,
-        &granite5_ctc::arch, &ecapa_tdnn::arch,
-        &silero_vad::arch,   &smart_turn::arch,
-        &sava::arch,         &nemotron3_diar::arch,
-        &cohere_v2::arch,
+        &granite5_ctc::arch, &cohere_v2::arch,
     };
     constexpr size_t k_n = sizeof(k_archs) / sizeof(k_archs[0]);
 
