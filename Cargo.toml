@@ -23,6 +23,7 @@ signal-hook = "0.4.6"
 smithay-client-toolkit = { version = "0.21.1", default-features = false, features = ["calloop"] }
 tiny-skia = "0.12.0"
 toml = "1.2.3"
+transcribe-cpp = { version = "0.6.0", default-features = false, features = ["vulkan"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 ureq = { version = "3", default-features = false, features = ["json", "rustls-no-provider", "rustls-webpki-roots"] }
 whisper-rs = { version = "0.16", features = ["raw-api", "vulkan"] }
@@ -38,9 +39,10 @@ raw-window-handle = "0.6"
 minijinja = { version = "3.1.0", default-features = false, features = ["builtins", "macros", "serde", "loop_controls", "adjacent_loop_items"] }
 minijinja-contrib = { version = "3.1.0", default-features = false, features = ["pycompat"] }
 
-# One program holds both engines, so they must share one ggml. See vendor/whisper-rs-sys/build.rs.
+# One program holds all engines, so they must share one ggml. See vendor/whisper-rs-sys/build.rs.
 [patch.crates-io]
 llama-cpp-sys-2 = { path = "vendor/llama-cpp-sys-2" }
+transcribe-cpp-sys = { path = "vendor/transcribe-cpp-sys" }
 whisper-rs-sys = { path = "vendor/whisper-rs-sys" }
 
 [workspace]

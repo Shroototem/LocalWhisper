@@ -528,7 +528,7 @@ impl Daemon {
             }
             ("add-model", path) => {
                 let (tx, path) = (self.tx.clone(), PathBuf::from(path));
-                self.message = "Copying the model...".into();
+                self.message = "Adding the model...".into();
                 std::thread::spawn(move || tx.send(Event::Added(models::add(&path))));
             }
             ("settings", _) => self.open_settings(None)?,

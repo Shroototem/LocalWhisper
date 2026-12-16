@@ -57,6 +57,23 @@ pub fn clean(
         .to_string()
 }
 
+/// For voice models that do not say which language they heard: look for words that are common in
+/// English and rare in others.
+pub fn is_english(text: &str) -> bool {
+    const COMMON: [&str; 22] = [
+        "I", "I'm", "the", "and", "you", "your", "that", "this", "what", "with", "have", "not",
+        "are", "be", "can", "for", "it", "it's", "let's", "how", "they", "there",
+    ];
+    let words = text.split(|c: char| !c.is_alphanumeric() && c != '\'');
+    let words: Vec<_> = words.filter(|w| !w.is_empty()).collect();
+    let known = |w: &&&str| {
+        COMMON
+            .iter()
+            .any(|c| c == *w || c.eq_ignore_ascii_case(w) && *c != "I")
+    };
+    words.iter().filter(known).count() * 7 >= words.len().max(1)
+}
+
 /// Reject an edit that lost most of the text although the speaker corrected nothing.
 fn is_plausible(before: &str, after: &str) -> bool {
     let corrected = re!(

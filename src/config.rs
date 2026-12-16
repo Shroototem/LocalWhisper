@@ -30,7 +30,6 @@ pub struct Hotkey {
 pub struct Model {
     pub file: String,
     pub language: String,
-    pub translate: bool,
     pub vocabulary: Vec<String>,
     pub keep_loaded: bool,
     pub unload_after_minutes: u64,
@@ -80,7 +79,12 @@ pub struct Toggle {
 /// User settings laid over the defaults, so a partial or older file keeps working.
 fn parse(user: &str) -> Result<Config> {
     let mut merged: toml::Table = DEFAULT.parse()?;
-    merge(&mut merged, user.parse()?);
+    let mut user: toml::Table = user.parse()?;
+    // A setting of earlier versions.
+    if let Some(toml::Value::Table(model)) = user.get_mut("model") {
+        model.remove("translate");
+    }
+    merge(&mut merged, user);
     Ok(merged.try_into()?)
 }
 

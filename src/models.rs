@@ -1,7 +1,7 @@
 //! Which models exist, which are installed, downloads, and the manual update check.
 //! Nothing here touches the network unless a file is missing or the user asks.
 
-use crate::paths;
+use crate::{convert, gguf, paths};
 use anyhow::{Context, Result, anyhow, bail};
 use regex::Regex;
 use serde::{Deserialize, Serialize};
@@ -14,14 +14,15 @@ use std::time::Duration;
 
 const WHISPER_REPO: &str = "ggerganov/whisper.cpp";
 const VAD_REPO: &str = "ggml-org/whisper-vad";
+const COHERE_REPO: &str = "handy-computer/cohere-transcribe-2.0-nano-gguf";
 const EDITOR_REPO: &str = "hpal007/utter-dictation-cleanup-GGUF";
 pub const VAD_FILE: &str = "ggml-silero-v6.2.0.bin";
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq)]
 pub enum Kind {
-    /// Whisper, in the format of whisper.cpp.
+    /// Turns speech into text.
     Voice,
-    /// Edits what was said. GGUF, the format of llama.cpp.
+    /// Edits what was said.
     Text,
 }
 
@@ -44,11 +45,12 @@ impl Model {
 
     /// `None` for the silence detector, which is not a choice.
     pub fn kind(&self) -> Option<Kind> {
-        match self.file.rsplit_once('.')?.1 {
-            _ if self.file.starts_with("ggml-silero") => None,
-            "bin" => Some(Kind::Voice),
-            "gguf" => Some(Kind::Text),
-            _ => None,
+        match self.repo.as_str() {
+            WHISPER_REPO | COHERE_REPO => Some(Kind::Voice),
+            EDITOR_REPO => Some(Kind::Text),
+            VAD_REPO => None,
+            _ if self.file.ends_with(".bin") => Some(Kind::Voice),
+            _ => gguf::kind(&self.path()).ok()?,
         }
     }
 
@@ -57,6 +59,10 @@ impl Model {
         let stem = self.file.rsplit_once('.').map_or("", |(stem, _)| stem);
         let name = match self.repo.as_str() {
             WHISPER_REPO => whisper_name(stem.trim_start_matches("ggml-")),
+            COHERE_REPO => {
+                stem.replace("cohere-transcribe-2.0-nano-", "Cohere Transcribe 2 Nano, ")
+                    + " compressed"
+            }
             VAD_REPO => "Silero silence detector".into(),
             EDITOR_REPO => stem
                 .replace("utter-dictation-cleanup-", "Utter Dictation Cleanup, ")
@@ -116,6 +122,12 @@ fn builtin() -> Vec<Model> {
             "ggml-small-q5_1.bin",
             190_085_487,
             "ae85e4a935d7a567bd102fe55afc16bb595bdb618e11b2fc7591bc08120411bb",
+        ),
+        m(
+            COHERE_REPO,
+            "cohere-transcribe-2.0-nano-Q4_K_M.gguf",
+            334_728_224,
+            "96685bb54510d43e6cd7c729d02931a232466721cc4de3cec5d5d4f3438bcf81",
         ),
         m(
             VAD_REPO,
@@ -192,37 +204,72 @@ pub fn find(file: &str) -> Result<Model> {
         .ok_or_else(|| anyhow!("unknown model \"{file}\". See `localwhisper models`"))
 }
 
-/// Copy a model of the user's own into the folder, so that it stays portable.
+/// Copy a model of the user's own into the folder, so that it stays portable. Safetensors models
+/// become a GGUF file on the way.
 pub fn add(source: &Path) -> Result<Model> {
-    let mut magic = [0; 4];
+    // Safetensors files start with a length and then some JSON.
+    let mut start = [0; 9];
     File::open(source)
-        .and_then(|mut f| f.read_exact(&mut magic))
+        .and_then(|mut f| f.read_exact(&mut start))
         .with_context(|| format!("reading {}", source.display()))?;
-    let extension = match &magic {
-        b"lmgg" => "bin",
-        b"GGUF" => "gguf",
-        _ => bail!("this is neither a whisper.cpp voice model (.bin) nor a GGUF text model"),
+    let (convert, extension) = match &start {
+        [b'l', b'm', b'g', b'g', ..] => (false, "bin"),
+        [b'G', b'G', b'U', b'F', ..] => {
+            if gguf::kind(source)?.is_none() {
+                bail!("this GGUF file is not a model for speech recognition or text");
+            }
+            (false, "gguf")
+        }
+        [.., b'{'] => (true, "gguf"),
+        _ => bail!("this is not a GGUF, safetensors or whisper.cpp (.bin) model"),
     };
-    let stem = source.file_stem().context("no file name")?;
+    let name = if convert {
+        folder_name(source).context("no file name")?
+    } else {
+        let stem = source.file_stem().context("no file name")?;
+        stem.to_string_lossy().into_owned()
+    };
     let allowed = |c: char| c.is_ascii_alphanumeric() || "-_.".contains(c);
-    let stem = stem.to_string_lossy().replace(|c| !allowed(c), "-");
-    let file = format!("{}.{extension}", stem.trim_start_matches('.'));
+    let plain = name.replace(|c| !allowed(c), "-");
+    let file = format!("{}.{extension}", plain.trim_start_matches('.'));
     let target = paths::models().join(&file);
     if target.exists() {
-        let same = target.canonicalize()? == source.canonicalize()?
-            || fs::metadata(&target)?.len() == fs::metadata(source)?.len();
+        let same = !convert
+            && (target.canonicalize()? == source.canonicalize()?
+                || fs::metadata(&target)?.len() == fs::metadata(source)?.len());
         if !same {
-            bail!("there already is another model named {file}; rename yours first");
+            bail!("there already is a model named {file}; rename or delete one of them first");
         }
     } else {
         fs::create_dir_all(paths::models())?;
         let part = paths::models().join(format!("{file}.part"));
-        fs::copy(source, &part)
-            .and_then(|_| fs::rename(&part, &target))
-            .inspect_err(|_| drop(fs::remove_file(&part)))
-            .context("copying the model")?;
+        let written = if convert {
+            convert::to_gguf(source, &part, &name)
+        } else {
+            let copied = fs::copy(source, &part).context("copying the model");
+            copied.map(drop)
+        };
+        written
+            .and_then(|_| Ok(fs::rename(&part, &target)?))
+            .inspect_err(|_| drop(fs::remove_file(&part)))?;
     }
     find(&file)
+}
+
+/// Safetensors files are mostly called "model", so the folder has the better name.
+fn folder_name(source: &Path) -> Option<String> {
+    let name = |path: &Path| Some(path.file_stem()?.to_string_lossy().into_owned());
+    let stem = name(source)?;
+    if !stem.starts_with("model") {
+        return Some(stem);
+    }
+    let folder = source.parent()?;
+    // The cache of Hugging Face: models--openai--whisper-tiny/snapshots/169d4a4.../
+    let cached = folder.ancestors().find_map(|dir| {
+        let dir = dir.file_name()?.to_str()?.strip_prefix("models--")?;
+        Some(dir.rsplit("--").next()?.to_string())
+    });
+    cached.or_else(|| Some(folder.file_name()?.to_string_lossy().into_owned()))
 }
 
 fn agent() -> ureq::Agent {
@@ -342,7 +389,7 @@ pub struct Updates {
 /// Ask Hugging Face what is current. Only ever called on the user's request.
 pub fn check_updates() -> Result<Updates> {
     let mut remote = Vec::new();
-    for repo in [WHISPER_REPO, VAD_REPO, EDITOR_REPO] {
+    for repo in [WHISPER_REPO, COHERE_REPO, VAD_REPO, EDITOR_REPO] {
         let url = format!("{}/api/models/{repo}/tree/main", hub());
         let json: serde_json::Value = agent()
             .get(&url)

@@ -11,11 +11,15 @@
 // glibc 2.38: the same, but also reading 0b101 as a number.
 extern "C" {
 long old_strtol(const char *, char **, int) OLD("strtol");
+long long old_strtoll(const char *, char **, int) OLD("strtoll");
 unsigned long old_strtoul(const char *, char **, int) OLD("strtoul");
 unsigned long long old_strtoull(const char *, char **, int) OLD("strtoull");
 int old_vsscanf(const char *, const char *, va_list) OLD("vsscanf");
 
 long __isoc23_strtol(const char *s, char **end, int base) { return old_strtol(s, end, base); }
+long long __isoc23_strtoll(const char *s, char **end, int base) {
+    return old_strtoll(s, end, base);
+}
 unsigned long __isoc23_strtoul(const char *s, char **end, int base) {
     return old_strtoul(s, end, base);
 }

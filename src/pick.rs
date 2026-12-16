@@ -12,7 +12,7 @@ const PORTAL: &str = "org.freedesktop.portal.Desktop";
 const PATH: &str = "/org/freedesktop/portal/desktop";
 
 /// Waits for the user. `None` when they cancel.
-pub fn file(title: &str, kind: &str, pattern: &str) -> Result<Option<PathBuf>> {
+pub fn file(title: &str, kind: &str, patterns: &[&str]) -> Result<Option<PathBuf>> {
     let conn = Connection::session()?;
     let name = conn.unique_name().context("no bus name")?;
     let sender = name.trim_start_matches(':').replace('.', "_");
@@ -22,7 +22,8 @@ pub fn file(title: &str, kind: &str, pattern: &str) -> Result<Option<PathBuf>> {
     let request = Proxy::new(&conn, PORTAL, request, "org.freedesktop.portal.Request")?;
     let mut answers = request.receive_signal("Response")?;
 
-    let filters = vec![(kind, vec![(0u32, pattern)]), ("All files", vec![(0, "*")])];
+    let patterns: Vec<_> = patterns.iter().map(|pattern| (0u32, *pattern)).collect();
+    let filters = vec![(kind, patterns), ("All files", vec![(0, "*")])];
     let options: HashMap<&str, Value> = [
         ("handle_token", Value::from(token)),
         ("filters", Value::from(filters)),

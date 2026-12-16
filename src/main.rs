@@ -2,8 +2,10 @@ mod audio;
 mod autostart;
 mod capture;
 mod config;
+mod convert;
 mod daemon;
 mod editor;
+mod gguf;
 mod history;
 mod hotkey;
 mod icon;
@@ -80,8 +82,7 @@ enum Command {
 enum ModelCommand {
     /// Use a model, downloading it first if needed
     Use { file: String },
-    /// Copy a model of your own into models/ and use it: a whisper.cpp .bin for voice, or a .gguf
-    /// chat model for text
+    /// Copy a model of your own into models/ and use it: GGUF, safetensors or whisper.cpp (.bin)
     Add { path: PathBuf },
     /// Ask Hugging Face whether newer versions exist
     Check,

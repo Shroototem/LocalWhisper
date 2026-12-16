@@ -1,0 +1,29 @@
+# Copy of transcribe-cpp-sys 0.6.0 without its bundled ggml. Changes to the C++ code are marked
+# "LocalWhisper". build.rs is our own.
+
+[package]
+name = "transcribe-cpp-sys"
+version = "0.6.0"
+edition = "2021"
+rust-version = "1.82"
+description = "Native FFI bindings for transcribe.cpp, a C/C++ speech-to-text library built on ggml"
+license = "MIT"
+repository = "https://github.com/handy-computer/transcribe.cpp"
+links = "transcribe"
+
+[features]
+# The graphics card is always supported, through the ggml of llama-cpp-sys-2.
+metal = []
+vulkan = []
+cuda = []
+rocm = []
+openmp = []
+shared = []
+dynamic-backends = []
+
+[build-dependencies]
+cc = { version = "1.2", features = ["parallel"] }
+
+[dependencies.llama-cpp-sys-2]
+version = "0.1.161"
+default-features = false

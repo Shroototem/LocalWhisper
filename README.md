@@ -61,7 +61,8 @@ corrections. Pick either one in the settings, under Models.
 | Voice model | Download | Notes |
 |---|---|---|
 | OpenAI Whisper Large v3 Turbo, Q5_0 compressed | 574 MB | Default |
-| OpenAI Whisper Small, Q5_1 compressed | 190 MB | Less accurate. For slow computers, and for translating into English |
+| Cohere Transcribe 2 Nano, Q4_K_M compressed | 335 MB | About twice as fast, and far faster without a graphics card. Knows 14 languages, and ignores the list of words to spell correctly |
+| OpenAI Whisper Small, Q5_1 compressed | 190 MB | Less accurate. For slow computers |
 
 | Text model | Download | Notes |
 |---|---|---|
@@ -72,17 +73,30 @@ only when you press "Check now" in the settings or run `./localwhisper models ch
 checksum-verified.
 
 The first time a model is used after an update of the app or the graphics driver, loading it takes
-longer: about 15 seconds for the text model.
+longer: about 15 seconds for the text model, and 20 for Cohere Transcribe.
 
 ### Your own model
 
 Press **Add your own...** in the settings, run `./localwhisper models add FILE`, or copy the file into
 `models/` yourself.
 
-- Voice: any Whisper model for whisper.cpp (`.bin`).
-- Text: any chat model for llama.cpp (`.gguf`). Small ones that were trained to clean up dictation do
-  much better than general ones. If yours was trained with its own instructions, put them in a text
-  file with the same name next to it, such as `models/my-model.txt` for `models/my-model.gguf`.
+| Format | Voice models | Text models |
+|---|---|---|
+| GGUF (`.gguf`) | Those made for [transcribe.cpp](https://github.com/handy-computer/transcribe.cpp): Whisper, Cohere Transcribe, Parakeet, Canary, Qwen3-ASR, Voxtral, Moonshine, Granite Speech and more | Any chat model for llama.cpp |
+| safetensors | Whisper, Cohere Transcribe 2 | Qwen2, Qwen3 |
+| whisper.cpp (`.bin`) | Whisper | |
+
+LocalWhisper finds out by itself what a file is for.
+
+- A safetensors model is converted once, to a GGUF file with 8 bits per number, which is about half
+  the size or less. Keep the `.json` files from its download page next to it, and add it with the
+  button or the command, because copying it into `models/` is not enough. For other kinds of
+  safetensors models, look for a GGUF version.
+- Voice models other than Whisper may know fewer languages. If yours does not know the language you
+  picked, it tries to detect it.
+- For text, small models that were trained to clean up dictation do much better than general ones. If
+  yours was trained with its own instructions, put them in a text file with the same name next to it,
+  such as `models/my-model.txt` for `models/my-model.gguf`.
 
 If an edit comes back broken or far too short, the app drops it and uses simple rules instead.
 
@@ -132,21 +146,24 @@ also runs the real models on a short clip.
 
 ## How it works
 
-`src/` is the app: `audio` records, `stt` finds speech (Silero) and transcribes it (whisper.cpp),
-`text` and `editor` clean it up (rules, and a language model through llama.cpp), `insert` pastes it
-and restores your clipboard, `daemon` ties it together, and `supervisor` restarts it after a crash.
+`src/` is the app: `audio` records, `stt` finds speech (Silero) and transcribes it (whisper.cpp for
+`.bin` files, transcribe.cpp for GGUF), `text` and `editor` clean it up (rules, and a language model
+through llama.cpp), `insert` pastes it and restores your clipboard, `daemon` ties it together, and
+`supervisor` restarts it after a crash.
 For that last part the app runs as two processes of the same program: a tiny watcher and the app.
 `hotkey` gets the dictation key from KDE. `settings` is the settings window (`look` is its style,
 `capture` records a new key, `pick` asks for a file), a third process that only exists while the window is open.
+`models` downloads and lists the models, `gguf` looks into GGUF files, and `convert` makes them from
+safetensors.
 
-Two libraries in `vendor/` are copies with small changes, each marked "LocalWhisper":
+Three libraries in `vendor/` are copies with small changes, each marked "LocalWhisper":
 
 - `llama-cpp-sys-2` has only the CPU and Vulkan code, and stores its GPU programs compressed. They
   would otherwise take up 37 MB of the program. They are also kept ready-made in `shaders/`, because
   compiling them takes most of the build. If you change their source, they are compiled again, which
   needs `glslc`; `LOCALWHISPER_SAVE_SHADERS=1 ./build.sh` then stores the new ones.
-- `whisper-rs-sys` uses the ggml library from llama.cpp instead of its own, because one program can
-  only hold one copy.
+- `whisper-rs-sys` and `transcribe-cpp-sys` use the ggml library from llama.cpp instead of their own,
+  because one program can only hold one copy.
 
 ## License
 

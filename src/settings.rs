@@ -521,8 +521,16 @@ impl App {
         let (trouble, ctx) = (self.trouble.clone(), ctx.clone());
         std::thread::spawn(move || {
             let picked = match kind {
-                Kind::Voice => pick::file("Add a voice model", "Whisper models", "*.bin"),
-                Kind::Text => pick::file("Add a text model", "GGUF models", "*.gguf"),
+                Kind::Voice => pick::file(
+                    "Add a voice model",
+                    "Voice models",
+                    &["*.gguf", "*.safetensors", "*.bin"],
+                ),
+                Kind::Text => pick::file(
+                    "Add a text model",
+                    "Text models",
+                    &["*.gguf", "*.safetensors"],
+                ),
             };
             let result = picked.and_then(|path| match path {
                 Some(path) => daemon::send(&format!("add-model {}", path.display())).map(drop),
@@ -551,11 +559,6 @@ impl App {
                     }
                 });
             });
-            card.switch(
-                "Translate into English",
-                "Works poorly with the turbo models.",
-                &mut model.translate,
-            );
         });
         card(ui, p, |card| {
             if let Some((label, percent)) = self.state.download.clone() {
@@ -679,6 +682,8 @@ impl App {
         card(ui, p, |card| {
             card.wide(|ui| {
                 ui.label("Names and words to spell correctly");
+                let hint = "Whisper models use this. Cohere Transcribe cannot.";
+                ui.label(RichText::new(hint).small().color(p.weak));
                 let words = TextEdit::multiline(&mut self.vocabulary)
                     .desired_rows(3)
                     .desired_width(f32::INFINITY)

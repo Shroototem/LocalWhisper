@@ -11,13 +11,11 @@ escape_cancels = true
 
 [model]
 # The voice model: a file in models/. `localwhisper models` lists the known ones, which are
-# downloaded when needed. Any other Whisper model for whisper.cpp works too.
+# downloaded when needed. Add your own with `localwhisper models add FILE`.
 file = "ggml-large-v3-turbo-q5_0.bin"
 # Language code such as "en", "es", "de", or "auto" to detect it every time.
 language = "en"
-# Translate other languages into English (works poorly with the turbo models).
-translate = false
-# Names and jargon the model should spell correctly.
+# Names and jargon the model should spell correctly. Cohere Transcribe ignores this.
 vocabulary = []
 # false = load the voice and the text model for every dictation, and unload them right after it.
 keep_loaded = true
