@@ -1,0 +1,44 @@
+//! Everything lives in one portable folder: the one holding `models/`.
+
+use std::path::PathBuf;
+
+/// `$WHISPERSTT_HOME`, else the nearest folder above the executable that contains `models/`,
+/// else the executable's own folder.
+pub fn root() -> PathBuf {
+    if let Some(home) = std::env::var_os("WHISPERSTT_HOME") {
+        return home.into();
+    }
+    let exe = std::env::current_exe()
+        .and_then(|p| p.canonicalize())
+        .unwrap_or_else(|_| PathBuf::from("."));
+    exe.ancestors()
+        .skip(1)
+        .find(|dir| dir.join("models").is_dir())
+        .or(exe.parent())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("."))
+}
+
+pub fn models() -> PathBuf {
+    root().join("models")
+}
+
+pub fn config() -> PathBuf {
+    root().join("config.toml")
+}
+
+pub fn history() -> PathBuf {
+    root().join("history.jsonl")
+}
+
+/// What to give back to KDE, see hotkey.rs.
+pub fn borrowed() -> PathBuf {
+    root().join("borrowed.json")
+}
+
+pub fn socket() -> PathBuf {
+    std::env::var_os("XDG_RUNTIME_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(std::env::temp_dir)
+        .join("whisperstt.sock")
+}

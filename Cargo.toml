@@ -1,0 +1,67 @@
+[package]
+name = "whisperstt"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+# Only for giving back the memory of unpacked shaders.
+llama-cpp-sys-2 = { version = "0.1.161", default-features = false }
+llama-cpp-2 = { version = "0.1.161", default-features = false, features = ["vulkan"] }
+anyhow = "1.0.105"
+clap = { version = "4", features = ["derive"] }
+cpal = { version = "0.18", features = ["pulseaudio"] }
+evdev = "0.13.2"
+hound = "3.5.1"
+ksni = { version = "0.3.9", default-features = false, features = ["async-io", "blocking"] }
+libc = "0.2.191"
+regex = "1.13.2"
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
+sha2 = "0.11.3"
+signal-hook = "0.4.6"
+smithay-client-toolkit = { version = "0.21.1", default-features = false, features = ["calloop"] }
+tiny-skia = "0.12.0"
+toml = "1.2.3"
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+ureq = { version = "3", default-features = false, features = ["json", "rustls-no-provider", "rustls-webpki-roots"] }
+whisper-rs = { version = "0.16", features = ["raw-api", "vulkan"] }
+wl-clipboard-rs = "0.9.5"
+zbus = "5"
+eframe = { version = "0.38", default-features = false, features = ["accesskit", "clipboard", "default_fonts", "glow", "wayland"] }
+toml_edit = "0.25"
+xkbcommon = "0.9"
+wayland-client = "0.31"
+wayland-backend = { version = "0.3", features = ["client_system"] }
+wayland-protocols = { version = "0.32", features = ["client", "unstable"] }
+raw-window-handle = "0.6"
+
+# One program holds both engines, so they must share one ggml. See vendor/whisper-rs-sys/build.rs.
+[patch.crates-io]
+llama-cpp-sys-2 = { path = "vendor/llama-cpp-sys-2" }
+whisper-rs-sys = { path = "vendor/whisper-rs-sys" }
+
+[workspace]
+exclude = ["vendor"]
+
+[profile.dev.package."*"]
+opt-level = 3
+
+[profile.release.package.sha2]
+opt-level = 3
+
+[profile.release]
+lto = "fat"
+codegen-units = 1
+# Speech and editing run in ggml, which is compiled for speed on its own.
+opt-level = "s"
+# Any panic ends the process, so the supervisor can restart it in a known state.
+panic = "abort"
+strip = true
+
+# For trying out changes: cargo build --profile quick. Larger, but builds on all cores.
+[profile.quick]
+inherits = "release"
+lto = "off"
+codegen-units = 16
+incremental = true
+strip = false

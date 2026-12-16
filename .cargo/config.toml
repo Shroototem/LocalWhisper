@@ -1,0 +1,8 @@
+# Headers the GPU code needs, bundled so that no system package is required.
+[env]
+CMAKE_INCLUDE_PATH = { value = "vendor/gpu-headers/include", relative = true }
+SPIRV-Headers_DIR = { value = "vendor/gpu-headers/share/cmake/SPIRV-Headers", relative = true }
+
+# Any PC processor since about 2015, so the folder still works on another machine.
+[build]
+rustflags = ["-C", "target-cpu=x86-64-v3"]
