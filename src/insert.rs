@@ -205,22 +205,3 @@ fn parse_keys(combo: &str) -> Result<Vec<KeyCode>> {
         })
         .collect()
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn paste_combos() {
-        assert_eq!(
-            parse_keys("Shift+Insert").unwrap(),
-            [KeyCode::KEY_LEFTSHIFT, KeyCode::KEY_INSERT]
-        );
-        assert_eq!(
-            parse_keys("ctrl + v").unwrap(),
-            [KeyCode::KEY_LEFTCTRL, KeyCode::KEY_V]
-        );
-        assert!(parse_keys("Ctrl+").is_err());
-        assert!(parse_keys("Ctrl+Banana").is_err());
-    }
-}

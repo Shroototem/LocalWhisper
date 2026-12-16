@@ -6,7 +6,12 @@ if (POLICY CMP0147)
     cmake_policy(SET CMP0147 NEW)
 endif()
 
-find_package(Vulkan COMPONENTS glslc REQUIRED)
+# WhisperSTT: with WHISPERSTT_SHADERS, use the shaders compiled earlier. See build.rs.
+if (WHISPERSTT_SHADERS)
+    find_package(Vulkan REQUIRED)
+else()
+    find_package(Vulkan COMPONENTS glslc REQUIRED)
+endif()
 
 if (DEFINED ENV{VULKAN_SDK})
     list(APPEND CMAKE_PREFIX_PATH "$ENV{VULKAN_SDK}")
@@ -49,6 +54,7 @@ function(test_shader_extension_support EXTENSION_NAME TEST_SHADER_FILE RESULT_VA
         message(STATUS "${EXTENSION_NAME} supported by glslc")
         set(${RESULT_VARIABLE} ON PARENT_SCOPE)
         add_compile_definitions(${RESULT_VARIABLE})
+        file(APPEND "${CMAKE_CURRENT_BINARY_DIR}/shaders.cmake" "add_compile_definitions(${RESULT_VARIABLE})\n")
 
         # Ensure the extension support is forwarded to vulkan-shaders-gen
         list(APPEND VULKAN_SHADER_GEN_CMAKE_ARGS -D${RESULT_VARIABLE}=ON)
@@ -78,6 +84,9 @@ if (Vulkan_FOUND)
                           VISIBILITY_INLINES_HIDDEN ON)
 
     set(VULKAN_SHADER_GEN_CMAKE_ARGS "")
+
+    if (NOT WHISPERSTT_SHADERS)
+    file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/shaders.cmake" "")
 
     # Test all shader extensions
     test_shader_extension_support(
@@ -122,6 +131,8 @@ if (Vulkan_FOUND)
         "GGML_VULKAN_FLOAT_E4M3_GLSLC_SUPPORT"
     )
 
+    endif()
+
     target_link_libraries(ggml-vulkan PRIVATE Vulkan::Vulkan)
     target_include_directories(ggml-vulkan PRIVATE ${CMAKE_CURRENT_BINARY_DIR})
 
@@ -159,6 +170,13 @@ if (Vulkan_FOUND)
         add_compile_definitions(GGML_VULKAN_RUN_TESTS)
         # the test path also calls ggml_graph_compute_with_ctx() (ggml-cpu)
         target_link_libraries(ggml-vulkan PRIVATE ggml-cpu)
+    endif()
+
+    if (WHISPERSTT_SHADERS)
+        include("${WHISPERSTT_SHADERS}/shaders.cmake")
+        target_include_directories(ggml-vulkan PRIVATE "${WHISPERSTT_SHADERS}")
+        target_sources(ggml-vulkan PRIVATE "${WHISPERSTT_SHADERS}/shaders.cpp")
+        return()
     endif()
 
     # Set up toolchain for host compilation whether cross-compiling or not

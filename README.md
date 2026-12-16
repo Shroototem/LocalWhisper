@@ -22,9 +22,11 @@ Nothing you say leaves this machine.
 "Scratch that" on its own works by pressing Backspace, so say it before you move the cursor or
 switch windows.
 
-Left-click the tray icon to start or finish a dictation. Right-click it and choose **Settings...**
-for one window with every setting: dictation key, microphone, speech model, language, AI editing,
-sounds, start at login and so on. Changes apply at once.
+Click the tray icon, with either button, for its menu: settings, start or finish a dictation, copy
+the last transcript, quit. The icon is blue when ready and red while it listens.
+
+**Settings...** opens one window with every setting: dictation key, microphone, voice and text model,
+language, AI editing, sounds, start at login and so on. Changes apply at once.
 
 ### Changing the dictation key
 
@@ -53,16 +55,40 @@ back even after a crash.
 
 ## Models
 
-| Model | Download | Notes |
-|---|---|---|
-| Large v3 Turbo, compressed | 574 MB | Default |
-| Large v3 Turbo, full | 1.6 GB | Most accurate |
-| AI editor (Utter cleanup, Qwen3 1.7B) | 1.4 GB | Spoken corrections, fillers, lists. English |
+The voice model turns speech into text. The text model then tidies that text and applies spoken
+corrections. Pick either one in the settings, under Speech and Text.
 
-A model that is missing is downloaded when it is needed, for example when you pick it in
-the settings.
-The app never looks for updates on its own, only when you press "Check now" in the settings or run
-`./whisperstt models check`. All downloads are checksum-verified.
+| Voice model | Download | Notes |
+|---|---|---|
+| OpenAI Whisper Large v3 Turbo, Q5_0 compressed | 574 MB | Default |
+| OpenAI Whisper Large v3 Turbo | 1.6 GB | A little more accurate |
+| OpenAI Whisper Large v3, Q5_0 compressed | 1.1 GB | Slower. Can translate into English |
+| OpenAI Whisper Large v3 | 3.1 GB | Slowest. Can translate into English |
+| OpenAI Whisper Small, Q5_1 compressed | 190 MB | Less accurate. For slow computers |
+
+| Text model | Download | Notes |
+|---|---|---|
+| Utter Dictation Cleanup, Qwen3 1.7B, Q6_K | 1.4 GB | Default |
+| Utter Dictation Cleanup, Gemma 4 E2B, Q6_K | 3.3 GB | Larger and slower, not clearly better |
+
+A model that is missing is downloaded when you pick it. The app never looks for updates on its own,
+only when you press "Check now" in the settings or run `./whisperstt models check`. All downloads are
+checksum-verified.
+
+The first time a model is used after an update of the app or the graphics driver, loading it takes
+longer: about 15 seconds for the default text model and over a minute for the large one.
+
+### Your own model
+
+Press **Add your own...** in the settings, run `./whisperstt models add FILE`, or copy the file into
+`models/` yourself.
+
+- Voice: any Whisper model for whisper.cpp (`.bin`).
+- Text: any chat model for llama.cpp (`.gguf`). Small ones that were trained to clean up dictation do
+  much better than general ones. If yours was trained with its own instructions, put them in a text
+  file with the same name next to it, such as `models/my-model.txt` for `models/my-model.gguf`.
+
+If an edit comes back broken or far too short, the app drops it and uses simple rules instead.
 
 Names it keeps getting wrong go under "Names and words to spell correctly" in the settings, and fixed
 substitutions under "Always replace".
@@ -82,16 +108,18 @@ substitutions under "Always replace".
 
 ## Build
 
-Needs Rust, CMake, Clang, a C++ compiler and `glslc` (Arch: `shaderc`). The Vulkan and
-SPIR-V headers are included.
+Needs Rust, CMake, Clang and a C++ compiler. The Vulkan and SPIR-V headers are included.
 
 ```
 ./build.sh
 ```
 
-This takes a few minutes, because the program is optimised for size in one piece on one core. While
-working on the code, `cargo build --profile quick` uses all cores and rebuilds in seconds, and
-`cargo test --profile quick` runs the tests.
+The result also runs on older systems, down to glibc 2.35 (Ubuntu 22.04). `src/old_systems.cpp` has
+the stand-ins for that, and `build.sh` stops if something newer slips in.
+
+From nothing that takes a bit over a minute on 24 threads, and about 15 seconds after a change. While
+working on the code, `cargo build` and `cargo test` take a second or two. `cargo test -- --ignored`
+also runs the real models on a short clip.
 
 `target/` only speeds up the next build and can be deleted.
 
@@ -113,11 +141,13 @@ working on the code, `cargo build --profile quick` uses all cores and rebuilds i
 and restores your clipboard, `daemon` ties it together, and `supervisor` restarts it after a crash.
 For that last part the app runs as two processes of the same program: a tiny watcher and the app.
 `hotkey` gets the dictation key from KDE. `settings` is the settings window (`look` is its style,
-`capture` records a new key), a third process that only exists while the window is open.
+`capture` records a new key, `pick` asks for a file), a third process that only exists while the window is open.
 
 Two libraries in `vendor/` are copies with small changes, each marked "WhisperSTT":
 
 - `llama-cpp-sys-2` has only the CPU and Vulkan code, and stores its GPU programs compressed. They
-  would otherwise take up 37 MB of the program.
+  would otherwise take up 37 MB of the program. They are also kept ready-made in `shaders/`, because
+  compiling them takes most of the build. If you change their source, they are compiled again, which
+  needs `glslc`; `WHISPERSTT_SAVE_SHADERS=1 ./build.sh` then stores the new ones.
 - `whisper-rs-sys` uses the ggml library from llama.cpp instead of its own, because one program can
   only hold one copy.

@@ -34,6 +34,8 @@ wayland-client = "0.31"
 wayland-backend = { version = "0.3", features = ["client_system"] }
 wayland-protocols = { version = "0.32", features = ["client", "unstable"] }
 raw-window-handle = "0.6"
+minijinja = { version = "3.1.0", default-features = false, features = ["builtins", "macros", "serde", "loop_controls", "adjacent_loop_items"] }
+minijinja-contrib = { version = "3.1.0", default-features = false, features = ["pycompat"] }
 
 # One program holds both engines, so they must share one ggml. See vendor/whisper-rs-sys/build.rs.
 [patch.crates-io]
@@ -43,25 +45,26 @@ whisper-rs-sys = { path = "vendor/whisper-rs-sys" }
 [workspace]
 exclude = ["vendor"]
 
+# For everyday work: `cargo build`, `cargo test`. Nothing here is shown in a debugger.
+[profile.dev]
+debug = false
+debug-assertions = false
+overflow-checks = false
+
 [profile.dev.package."*"]
-opt-level = 3
+opt-level = 2
 
-[profile.release.package.sha2]
-opt-level = 3
-
+# For ./build.sh: small, and still built on all cores.
 [profile.release]
-lto = "fat"
-codegen-units = 1
+lto = "thin"
 # Speech and editing run in ggml, which is compiled for speed on its own.
 opt-level = "s"
 # Any panic ends the process, so the supervisor can restart it in a known state.
 panic = "abort"
 strip = true
 
-# For trying out changes: cargo build --profile quick. Larger, but builds on all cores.
-[profile.quick]
-inherits = "release"
-lto = "off"
-codegen-units = 16
-incremental = true
-strip = false
+[profile.release.package.sha2]
+opt-level = 3
+
+[build-dependencies]
+cc = "1.14.0"

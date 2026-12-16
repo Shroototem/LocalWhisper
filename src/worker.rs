@@ -3,7 +3,7 @@
 use crate::config::Config;
 use crate::editor::Editor;
 use crate::insert::{self, Inserter};
-use crate::models::{self, EDITOR_FILE, VAD_FILE};
+use crate::models::{self, VAD_FILE};
 use crate::stt::{Engine, Transcript};
 use crate::{history, text};
 use anyhow::{Context, Result};
@@ -45,6 +45,8 @@ pub enum Report {
     Job(Outcome),
     /// The model that is now in use, or why switching failed.
     Model(Result<String>),
+    /// Why there is no AI editing for now.
+    NoEditor(anyhow::Error),
 }
 
 /// Whether the dictation key is down, and since when it has been up.
@@ -111,6 +113,10 @@ struct State {
     keys: KeyState,
     engine: Option<Engine>,
     editor: Option<Editor>,
+    /// The text model did not load. It is not tried again on every dictation.
+    editor_failed: bool,
+    /// Why, until that has been reported.
+    trouble: Option<anyhow::Error>,
     inserter: Inserter,
     /// Length of the last insertion and when it happened.
     last: Option<(usize, Instant)>,
@@ -124,6 +130,8 @@ impl State {
             keys,
             engine: None,
             editor: None,
+            editor_failed: false,
+            trouble: None,
             inserter,
             last: None,
         }
@@ -131,6 +139,9 @@ impl State {
 
     fn run(mut self, rx: Receiver<Job>, report: impl Fn(Report)) {
         loop {
+            if let Some(why) = self.trouble.take() {
+                report(Report::NoEditor(why));
+            }
             let idle = match self.cfg.model.unload_after_minutes {
                 0 => Duration::MAX,
                 m => Duration::from_secs(m.saturating_mul(60)),
@@ -166,19 +177,31 @@ impl State {
                 Ok(Job::Reload) => {
                     self.engine = None;
                     self.editor = None;
+                    self.editor_failed = false;
                     if let Err(e) = self.warm() {
                         report(Report::Job(Outcome::Failed(format!("{e:#}"))));
                     }
                 }
                 Ok(Job::Configure(cfg)) => self.configure(*cfg),
                 Err(RecvTimeoutError::Timeout) => {
-                    self.engine = None;
-                    self.editor = None;
-                    llama_cpp_sys_2::shaders::free();
+                    self.unload();
                 }
                 Ok(Job::Quit) | Err(RecvTimeoutError::Disconnected) => return,
             }
         }
+    }
+
+    /// Give back the memory of both models. The next dictation loads them again.
+    fn unload(&mut self) {
+        if self.engine.is_none() && self.editor.is_none() {
+            return;
+        }
+        self.engine = None;
+        self.editor = None;
+        llama_cpp_sys_2::shaders::free();
+        // Otherwise the C library keeps much of it for later use.
+        unsafe { libc::malloc_trim(0) };
+        eprintln!("idle: unloaded the voice and text models");
     }
 
     fn configure(&mut self, mut cfg: Config) {
@@ -191,9 +214,13 @@ impl State {
             self.engine = None;
             self.editor = None;
         }
-        if !self.cfg.text.ai_editing {
+        // The old text model stays in use while the new one is downloaded.
+        let switched = old.text.model != self.cfg.text.model
+            && models::find(&self.cfg.text.model).is_ok_and(|m| m.installed());
+        if switched || !self.cfg.text.ai_editing {
             self.editor = None;
         }
+        self.editor_failed = false;
         if let Some(engine) = &mut self.engine {
             engine.cfg = self.cfg.model.clone();
             self.warm_editor();
@@ -212,11 +239,17 @@ impl State {
     fn warm_editor(&mut self) {
         let wanted = self.cfg.text.ai_editing
             && self.editor.is_none()
-            && models::find(EDITOR_FILE).is_ok_and(|m| m.installed());
-        if wanted {
-            self.editor = Editor::load(self.cfg.model.use_gpu)
-                .inspect_err(|e| eprintln!("AI editing unavailable: {e:#}"))
-                .ok();
+            && !self.editor_failed
+            && models::find(&self.cfg.text.model).is_ok_and(|m| m.installed());
+        if !wanted {
+            return;
+        }
+        match Editor::load(&self.cfg.text.model, self.cfg.model.use_gpu) {
+            Ok(editor) => self.editor = Some(editor),
+            Err(e) => {
+                self.editor_failed = true;
+                self.trouble = Some(e);
+            }
         }
     }
 
@@ -333,6 +366,9 @@ pub fn transcribe_file(cfg: &Config, audio: &[f32]) -> Result<(String, String)> 
         .transcribe(audio)?;
     let heard_in = started.elapsed();
     let output = state.polish(&heard.text, &heard.language);
+    if let Some(why) = &state.trouble {
+        eprintln!("no AI editing: {why:#}");
+    }
     eprintln!(
         "speech {heard_in:.0?}, with editing {:.0?}",
         started.elapsed()

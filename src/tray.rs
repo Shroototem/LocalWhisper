@@ -1,13 +1,15 @@
 //! Tray icon: status at a glance, and the way to the settings window.
 
+use crate::icon::{self, Look};
 use ksni::blocking::{Handle, TrayMethods};
 use ksni::menu::{MenuItem, StandardItem};
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub enum Action {
     Toggle,
     CopyLast,
-    Settings,
+    /// With what KDE wants to see before it gives the new window the keyboard.
+    Settings(Option<String>),
     Quit,
 }
 
@@ -45,13 +47,22 @@ fn item(label: &str, icon: &str, action: Action) -> MenuItem<Tray> {
     StandardItem {
         label: label.into(),
         icon_name: icon.into(),
-        activate: Box::new(move |tray: &mut Tray| (tray.send)(action)),
+        activate: Box::new(move |tray: &mut Tray| {
+            let action = match action {
+                Action::Settings(_) => Action::Settings(ksni::current_xdg_activation_token()),
+                ref other => other.clone(),
+            };
+            (tray.send)(action)
+        }),
         ..Default::default()
     }
     .into()
 }
 
 impl ksni::Tray for Tray {
+    /// A left click opens the menu, just like a right click.
+    const MENU_ON_ACTIVATE: bool = true;
+
     fn id(&self) -> String {
         "whisperstt".into()
     }
@@ -60,15 +71,29 @@ impl ksni::Tray for Tray {
         "WhisperSTT".into()
     }
 
-    fn icon_name(&self) -> String {
-        if self.view.recording {
-            "media-record"
-        } else if self.view.download.is_some() {
-            "download"
-        } else {
-            "audio-input-microphone-symbolic"
-        }
-        .into()
+    /// Several sizes, so that the panel never has to scale one.
+    fn icon_pixmap(&self) -> Vec<ksni::Icon> {
+        let look = match &self.view.download {
+            _ if self.view.recording => Look::Recording,
+            Some((_, percent)) => Look::Downloading(*percent),
+            None => Look::Ready,
+        };
+        let pixels = |size| {
+            let image = icon::draw(size, look)?;
+            let data = image.pixels().iter().flat_map(|p| {
+                let c = p.demultiply();
+                [c.alpha(), c.red(), c.green(), c.blue()]
+            });
+            Some(ksni::Icon {
+                width: size as i32,
+                height: size as i32,
+                data: data.collect(),
+            })
+        };
+        [16, 22, 24, 32, 44, 48, 64, 96]
+            .into_iter()
+            .filter_map(pixels)
+            .collect()
     }
 
     fn tool_tip(&self) -> ksni::ToolTip {
@@ -86,11 +111,6 @@ impl ksni::Tray for Tray {
         }
     }
 
-    /// Left click starts or finishes a dictation.
-    fn activate(&mut self, _: i32, _: i32) {
-        (self.send)(Action::Toggle);
-    }
-
     fn menu(&self) -> Vec<MenuItem<Self>> {
         let dictate = if self.view.recording {
             "Finish dictation"
@@ -98,10 +118,11 @@ impl ksni::Tray for Tray {
             "Start dictation"
         };
         vec![
+            item("Settings...", "configure", Action::Settings(None)),
+            MenuItem::Separator,
             item(dictate, "media-record", Action::Toggle),
             item("Copy last transcript", "edit-copy", Action::CopyLast),
             MenuItem::Separator,
-            item("Settings...", "configure", Action::Settings),
             item("Quit", "application-exit", Action::Quit),
         ]
     }

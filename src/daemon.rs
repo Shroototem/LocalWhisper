@@ -3,7 +3,7 @@
 use crate::audio::{self, Cue, Level, Recorder};
 use crate::config::{self, Config};
 use crate::hotkey::{Hotkeys, Key};
-use crate::models::{self, EDITOR_FILE, Model, Updates, VAD_FILE};
+use crate::models::{self, Kind, Model, Updates, VAD_FILE};
 use crate::overlay::{Overlay, Show};
 use crate::tray::{self, Action, Tray, View};
 use crate::worker::{Job, KeyState, Outcome, Report, Worker};
@@ -29,6 +29,8 @@ enum Event {
     Progress(u8),
     Downloaded(Model, Result<()>),
     Checked(Result<Updates>),
+    /// A model of the user's own was copied into the folder.
+    Added(Result<Model>),
     Quit,
 }
 
@@ -50,6 +52,7 @@ pub struct State {
 
 #[derive(Serialize, Deserialize, Clone, PartialEq)]
 pub struct Choice {
+    pub kind: Kind,
     pub file: String,
     pub label: String,
     pub installed: bool,
@@ -230,6 +233,7 @@ impl Daemon {
                 }
                 Event::Downloaded(model, result) => self.downloaded(model, result),
                 Event::Checked(result) => self.checked(result),
+                Event::Added(result) => self.added(result),
             }
             self.refresh_tray();
         }
@@ -400,7 +404,15 @@ impl Daemon {
             }
             Report::Model(Err(e)) => {
                 self.wanted = None;
-                notify("Could not switch the model", &format!("{e:#}"));
+                self.message = format!("That model did not load: {e:#}");
+                notify("Could not switch the voice model", &format!("{e:#}"));
+            }
+            Report::NoEditor(e) => {
+                self.message = format!("That model did not load: {e:#}");
+                notify(
+                    "AI editing is off until you pick another model",
+                    &format!("{e:#}"),
+                );
             }
         }
     }
@@ -419,8 +431,8 @@ impl Daemon {
                     notify("Nothing copied", &format!("{e:#}"));
                 }
             }
-            Action::Settings => {
-                if let Err(e) = self.open_settings() {
+            Action::Settings(token) => {
+                if let Err(e) = self.open_settings(token) {
                     notify("Could not open the settings", &format!("{e:#}"));
                 }
             }
@@ -429,9 +441,10 @@ impl Daemon {
     }
 
     /// An older window closes itself when it sees that it was replaced.
-    fn open_settings(&mut self) -> Result<()> {
+    fn open_settings(&mut self, token: Option<String>) -> Result<()> {
         let mut window = std::process::Command::new(&self.program)
             .arg("settings-window")
+            .envs(token.map(|t| ("XDG_ACTIVATION_TOKEN", t)))
             .spawn()?;
         self.window = Some(window.id());
         std::thread::spawn(move || window.wait());
@@ -453,6 +466,9 @@ impl Daemon {
     fn apply(&mut self, mut new: Config) -> Result<()> {
         insert::check(&new.insert)?;
         stt::check_language(&new.model.language)?;
+        if models::find(&new.text.model)?.kind() != Some(Kind::Text) {
+            bail!("{} is not a text model", new.text.model);
+        }
         if new.hotkey.key != self.cfg.hotkey.key || self.hotkeys.is_none() {
             self.rebind(&new.hotkey.key)?;
         }
@@ -491,7 +507,7 @@ impl Daemon {
             ("model", file) => {
                 let model = models::find(file)?;
                 let have = model.installed();
-                self.use_model(file)?;
+                self.choose(&model)?;
                 if !have {
                     return Ok(format!(
                         "downloading {}, then switching to it",
@@ -499,7 +515,12 @@ impl Daemon {
                     ));
                 }
             }
-            ("settings", _) => self.open_settings()?,
+            ("add-model", path) => {
+                let (tx, path) = (self.tx.clone(), PathBuf::from(path));
+                self.message = "Copying the model...".into();
+                std::thread::spawn(move || tx.send(Event::Added(models::add(&path))));
+            }
+            ("settings", _) => self.open_settings(None)?,
             ("state", _) => return Ok(serde_json::to_string(&self.state())?),
             ("set", change) => {
                 let (setting, value) = change.split_once(' ').context("nothing to set")?;
@@ -569,7 +590,7 @@ impl Daemon {
     fn fetch_missing(&mut self) {
         let mut files = vec![VAD_FILE.to_string(), self.cfg.model.file.clone()];
         if self.cfg.text.ai_editing {
-            files.push(EDITOR_FILE.into());
+            files.push(self.cfg.text.model.clone());
         }
         for file in files {
             match models::find(&file) {
@@ -580,8 +601,27 @@ impl Daemon {
         }
     }
 
+    fn choose(&mut self, model: &Model) -> Result<()> {
+        match model.kind() {
+            Some(Kind::Text) => self.set("text.model", &serde_json::to_string(&model.file)?),
+            _ => self.use_model(&model.file),
+        }
+    }
+
+    fn added(&mut self, result: Result<Model>) {
+        self.message.clear();
+        let chosen = result.and_then(|model| self.choose(&model));
+        if let Err(e) = chosen {
+            self.message = format!("{e:#}");
+            notify("Could not add the model", &self.message);
+        }
+    }
+
     fn use_model(&mut self, file: &str) -> Result<()> {
         let model = models::find(file)?;
+        if model.kind() != Some(Kind::Voice) {
+            bail!("{file} is not a voice model");
+        }
         self.message.clear();
         self.wanted = Some(model.file.clone());
         if model.installed() {
@@ -643,7 +683,7 @@ impl Daemon {
                 self.worker.send(Job::UseModel(model.file));
             }
             Ok(()) => {
-                let in_use = [VAD_FILE, EDITOR_FILE, &self.cfg.model.file];
+                let in_use = [VAD_FILE, &self.cfg.text.model, &self.cfg.model.file];
                 if in_use.contains(&model.file.as_str()) && self.can_transcribe() {
                     self.worker.send(Job::Reload);
                 }
@@ -704,12 +744,15 @@ impl Daemon {
         let size: u64 = self.updates.iter().map(|m| m.size).sum();
         State {
             config,
-            models: models::speech_models()
+            models: models::choices()
                 .into_iter()
-                .map(|m| Choice {
-                    label: m.label(),
-                    installed: m.installed(),
-                    file: m.file,
+                .filter_map(|m| {
+                    Some(Choice {
+                        kind: m.kind()?,
+                        label: m.label(),
+                        installed: m.installed(),
+                        file: m.file,
+                    })
                 })
                 .collect(),
             autostart: autostart::enabled(),

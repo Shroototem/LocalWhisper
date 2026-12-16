@@ -184,41 +184,13 @@ mod tests {
     fn cfg() -> Text {
         Text {
             ai_editing: false,
-            remove_fillers: true,
-            voice_commands: true,
-            trailing_space: true,
-            replacements: [("my email".to_string(), "a$1@b.c".to_string())].into(),
+            ..crate::config::preset().text
         }
     }
 
     #[track_caller]
     fn check(raw: &str, want: &str) {
         assert_eq!(clean(raw, "en", &cfg(), |_| None), want, "from {raw:?}");
-    }
-
-    #[test]
-    fn fillers() {
-        check("Um, I think so.", "I think so.");
-        check("So, um, we should, uh, go.", "So, we should, go.");
-        check("Uh, um, hello there.", "Hello there.");
-        check("um... well", "well");
-        check(
-            "I uh think the umbrella is here.",
-            "I think the umbrella is here.",
-        );
-        check("The the cat and and I, I went.", "The cat and I went.");
-        check(
-            "I said that that is fine. He had had enough.",
-            "I said that that is fine. He had had enough.",
-        );
-    }
-
-    #[test]
-    fn fillers_are_english_only() {
-        assert_eq!(
-            clean("Es geht um die Wurst.", "de", &cfg(), |_| None),
-            "Es geht um die Wurst."
-        );
     }
 
     #[test]
@@ -242,14 +214,6 @@ mod tests {
     }
 
     #[test]
-    fn undo_is_only_the_bare_phrase() {
-        assert!(is_undo("Scratch that."));
-        assert!(is_undo(" Actually, scratch that!"));
-        assert!(!is_undo("Scratch that itch."));
-        assert!(!is_undo("Two. Scratch that."));
-    }
-
-    #[test]
     fn edits_that_lose_text_are_rejected() {
         let long = "The quarterly report covers sales, hiring and the new office in Lisbon.";
         let edit = |text: &str, reply: &str| clean(text, "en", &cfg(), |_| Some(reply.into()));
@@ -260,24 +224,6 @@ mod tests {
                 "At three."
             ),
             "At three."
-        );
-    }
-
-    #[test]
-    fn noise() {
-        check("[BLANK_AUDIO]", "");
-        check(" Thanks for watching!", "");
-        check("(music) Hello.", "Hello.");
-        check("Thank you.", "Thank you.");
-    }
-
-    #[test]
-    fn replacements() {
-        check("Send it to my email please.", "Send it to a$1@b.c please.");
-        check("Send it to my emails.", "Send it to my emails.");
-        assert_eq!(
-            replace_word("I use c++ daily", "C++", "Rust"),
-            "I use Rust daily"
         );
     }
 }

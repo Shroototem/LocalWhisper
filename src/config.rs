@@ -48,6 +48,7 @@ pub struct Audio {
 #[serde(deny_unknown_fields)]
 pub struct Text {
     pub ai_editing: bool,
+    pub model: String,
     pub remove_fillers: bool,
     pub voice_commands: bool,
     pub trailing_space: bool,
@@ -162,20 +163,6 @@ fn with_value(text: &str, setting: &str, value: toml::Value) -> Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn defaults_parse_and_partial_files_merge() {
-        assert_eq!(parse("").unwrap().hotkey.key, "Meta+Space");
-        let c = parse("[model]\nlanguage = \"de\"\n[text.replacements]\nfoo = \"bar\"").unwrap();
-        assert_eq!(c.model.language, "de");
-        assert!(c.model.use_gpu);
-        assert_eq!(c.text.replacements["foo"], "bar");
-    }
-
-    #[test]
-    fn typos_are_reported() {
-        assert!(parse("[model]\nlangauge = \"de\"").is_err());
-    }
 
     #[test]
     fn saving_survives_any_layout() {

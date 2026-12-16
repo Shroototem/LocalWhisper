@@ -5,7 +5,7 @@ use std::ffi::{c_char, c_void, CStr};
 use std::ops::Range;
 use std::sync::Mutex;
 
-/// Written by `pack_shaders` in build.rs.
+/// Written by build.rs.
 static PACKED: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/shaders.zst"));
 
 struct Shaders {

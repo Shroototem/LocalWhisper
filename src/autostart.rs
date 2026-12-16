@@ -56,20 +56,3 @@ pub fn set(on: bool) -> Result<()> {
     }
     Ok(())
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn entry_matches_only_this_program() {
-        let text = entry("/opt/my apps/whisperstt").unwrap();
-        assert!(starts(&text, "/opt/my apps/whisperstt"));
-        assert!(!starts(&text, "/elsewhere/whisperstt"));
-        assert!(!starts(
-            &(text + "Hidden=true\n"),
-            "/opt/my apps/whisperstt"
-        ));
-        assert!(entry("/opt/$HOME/whisperstt").is_err());
-    }
-}

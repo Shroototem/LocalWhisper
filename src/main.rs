@@ -6,12 +6,14 @@ mod daemon;
 mod editor;
 mod history;
 mod hotkey;
+mod icon;
 mod insert;
 mod keys;
 mod look;
 mod models;
 mod overlay;
 mod paths;
+mod pick;
 mod settings;
 mod stt;
 mod supervisor;
@@ -78,6 +80,9 @@ enum Command {
 enum ModelCommand {
     /// Use a model, downloading it first if needed
     Use { file: String },
+    /// Copy a model of your own into models/ and use it: a whisper.cpp .bin for voice, or a .gguf
+    /// chat model for text
+    Add { path: PathBuf },
     /// Ask Hugging Face whether newer versions exist
     Check,
     /// Check, then download newer versions of the installed models
@@ -164,15 +169,16 @@ fn tell(command: &str) -> Result<()> {
 fn model_command(action: Option<ModelCommand>) -> Result<()> {
     match action {
         None => {
-            let active = config::load()?.model.file;
-            for m in models::speech_models() {
-                let mark = if m.file == active { "*" } else { " " };
+            let cfg = config::load()?;
+            for m in models::choices() {
+                let active = [&cfg.model.file, &cfg.text.model].contains(&&m.file);
+                let mark = if active { "*" } else { " " };
                 let have = if m.installed() {
                     "installed"
                 } else {
                     "not downloaded"
                 };
-                println!("{mark} {:<32} {:<38} {have}", m.file, m.label());
+                println!("{mark} {:<40} {:<62} {have}", m.file, m.label());
             }
         }
         Some(ModelCommand::Use { file }) => {
@@ -180,13 +186,24 @@ fn model_command(action: Option<ModelCommand>) -> Result<()> {
                 return tell(&format!("model {file}"));
             }
             config::load()?;
-            for model in [models::find(models::VAD_FILE)?, models::find(&file)?] {
+            let chosen = models::find(&file)?;
+            let setting = match chosen.kind() {
+                Some(models::Kind::Voice) => "model.file",
+                Some(models::Kind::Text) => "text.model",
+                None => anyhow::bail!("{file} is not a voice or text model"),
+            };
+            for model in [models::find(models::VAD_FILE)?, chosen] {
                 if !model.installed() {
                     fetch(&model)?;
                 }
             }
-            config::save("model.file", file.as_str())?;
+            config::save(setting, file.as_str())?;
             println!("now using {file}");
+        }
+        Some(ModelCommand::Add { path }) => {
+            let model = models::add(&path)?;
+            println!("added {}", model.label());
+            return model_command(Some(ModelCommand::Use { file: model.file }));
         }
         Some(ModelCommand::Check) => {
             let found = models::check_updates()?;

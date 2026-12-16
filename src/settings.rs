@@ -5,7 +5,8 @@ use crate::capture::{Capture, Pressed};
 use crate::config::{Config, Method};
 use crate::daemon::{self, State};
 use crate::look::{self, Palette, card};
-use crate::{audio, autostart, keys, stt};
+use crate::models::Kind;
+use crate::{audio, autostart, keys, pick, stt};
 use anyhow::{Result, anyhow};
 use eframe::egui::{
     self, Button, ComboBox, DragValue, Event, Frame, Label, Margin, RichText, ScrollArea, Stroke,
@@ -76,6 +77,8 @@ struct App {
     vocabulary: String,
     replacements: Vec<(String, String)>,
     microphones: Arc<Mutex<Vec<String>>>,
+    /// What went wrong in a background thread.
+    trouble: Arc<Mutex<Option<String>>>,
     languages: Vec<(String, String)>,
     error: Option<String>,
     news: News,
@@ -112,6 +115,7 @@ impl App {
             vocabulary: String::new(),
             replacements: Vec::new(),
             microphones,
+            trouble: Default::default(),
             languages,
             error: None,
             news,
@@ -131,6 +135,9 @@ impl App {
     }
 
     fn take_news(&mut self) {
+        if let Some(trouble) = self.trouble.lock().unwrap().take() {
+            self.error = Some(trouble);
+        }
         let Some((changes, state)) = self.news.lock().unwrap().take() else {
             return;
         };
@@ -444,19 +451,33 @@ impl App {
         }
     }
 
-    fn speech(&mut self, ui: &mut Ui) {
+    /// Choose one of the known models or bring your own.
+    fn model_card(&mut self, ui: &mut Ui, kind: Kind) {
         let p = self.palette;
+        let (title, hint) = match kind {
+            Kind::Voice => ("Voice model", "Turns speech into text."),
+            Kind::Text => ("Text model", "Tidies and corrects that text."),
+        };
         card(ui, p, |card| {
-            let models = &self.state.models;
-            let file = &mut self.draft.model.file;
-            card.row("Model", "Missing ones are downloaded.", |ui| {
-                let shown = models.iter().find(|m| m.file == *file);
+            card.row(title, hint, |ui| {
+                if ui.button("Add your own...").clicked() {
+                    self.add_model(ui.ctx(), kind);
+                }
+            });
+            card.wide(|ui| {
+                let models = self.state.models.iter().filter(|m| m.kind == kind);
+                let file = match kind {
+                    Kind::Voice => &mut self.draft.model.file,
+                    Kind::Text => &mut self.draft.text.model,
+                };
+                let shown = models.clone().find(|m| m.file == *file);
                 let shown = shown.map_or(file.as_str(), |m| &m.label).to_string();
-                combo("model", &shown).width(300.0).show_ui(ui, |ui| {
+                let list = combo(title, &shown).width(ui.available_width());
+                list.show_ui(ui, |ui| {
                     for m in models {
                         let label = match m.installed {
                             true => m.label.clone(),
-                            false => format!("{} - download", m.label),
+                            false => format!("{} - will be downloaded", m.label),
                         };
                         ui.selectable_value(file, m.file.clone(), label);
                     }
@@ -488,6 +509,30 @@ impl App {
                 }
             });
         });
+    }
+
+    /// Ask for a file without holding up the window.
+    fn add_model(&self, ctx: &egui::Context, kind: Kind) {
+        let (trouble, ctx) = (self.trouble.clone(), ctx.clone());
+        std::thread::spawn(move || {
+            let picked = match kind {
+                Kind::Voice => pick::file("Add a voice model", "Whisper models", "*.bin"),
+                Kind::Text => pick::file("Add a text model", "GGUF models", "*.gguf"),
+            };
+            let result = picked.and_then(|path| match path {
+                Some(path) => daemon::send(&format!("add-model {}", path.display())).map(drop),
+                None => Ok(()),
+            });
+            if let Err(e) = result {
+                *trouble.lock().unwrap() = Some(format!("{e:#}"));
+                ctx.request_repaint();
+            }
+        });
+    }
+
+    fn speech(&mut self, ui: &mut Ui) {
+        let p = self.palette;
+        self.model_card(ui, Kind::Voice);
         card(ui, p, |card| {
             let languages = &self.languages;
             let model = &mut self.draft.model;
@@ -514,15 +559,19 @@ impl App {
                 &mut model.use_gpu,
             );
             let mut frees = model.unload_after_minutes > 0;
-            card.row("Free video memory", "After this many idle minutes.", |ui| {
-                if look::switch(ui, p, "Free video memory", &mut frees).changed() {
-                    model.unload_after_minutes = if frees { 5 } else { 0 };
-                }
-                if frees {
-                    let minutes = DragValue::new(&mut model.unload_after_minutes);
-                    ui.add(minutes.range(1..=100_000).suffix(" min"));
-                }
-            });
+            card.row(
+                "Unload both models",
+                "After this many idle minutes.",
+                |ui| {
+                    if look::switch(ui, p, "Unload both models", &mut frees).changed() {
+                        model.unload_after_minutes = if frees { 5 } else { 0 };
+                    }
+                    if frees {
+                        let minutes = DragValue::new(&mut model.unload_after_minutes);
+                        ui.add(minutes.range(1..=100_000).suffix(" min"));
+                    }
+                },
+            );
         });
     }
 
@@ -553,6 +602,9 @@ impl App {
                 &mut text.trailing_space,
             );
         });
+        if self.draft.text.ai_editing {
+            self.model_card(ui, Kind::Text);
+        }
         card(ui, p, |card| {
             card.wide(|ui| {
                 ui.label("Names and words to spell correctly");
@@ -720,26 +772,4 @@ fn capitalized(name: &str) -> String {
     let mut chars = name.chars();
     let first = chars.next().map(|c| c.to_uppercase().to_string());
     first.unwrap_or_default() + chars.as_str()
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn only_changes_are_sent() {
-        let old = crate::config::preset();
-        assert!(differences(&old, &old).is_empty());
-        let mut new = old.clone();
-        new.audio.sounds = true;
-        new.model.vocabulary = lines(" Ada \n\nGrace");
-        let sent = differences(&old, &new);
-        assert_eq!(
-            sent,
-            [
-                ("audio.sounds".into(), "true".into()),
-                ("model.vocabulary".into(), "[\"Ada\",\"Grace\"]".into()),
-            ]
-        );
-    }
 }

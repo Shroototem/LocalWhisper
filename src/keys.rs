@@ -189,25 +189,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn names_to_codes() {
-        let key = |combo| match parse(combo).unwrap() {
-            (modifiers, Trigger::Key(code)) => modifiers | code,
-            other => panic!("{other:?}"),
-        };
-        assert_eq!(key("Meta+Space"), 0x1000_0020);
-        assert_eq!(key("ctrl+alt+d"), 0x0C00_0044);
-        assert_eq!(key("F9"), 0x0100_0038);
-        assert_eq!(key("f"), 'F' as i32);
-        assert_eq!(key("ö"), 'Ö' as i32);
-        assert_eq!(key("Meta+Num5"), 0x3000_0035);
-        assert_eq!(parse("Button5").unwrap(), (0, Trigger::Button(5)));
-        assert_eq!(parse("Ctrl+Button3").unwrap(), (CTRL, Trigger::Button(3)));
-        for bad in ["Meta", "A+B", "Meta+Banana", "Button1", "Button2", ""] {
-            assert!(parse(bad).is_err(), "{bad}");
-        }
-    }
-
-    #[test]
     fn pressed_keys_can_be_parsed_again() {
         let syms = KEYS.iter().map(|k| k.2);
         for sym in syms

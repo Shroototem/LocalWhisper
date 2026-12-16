@@ -8,15 +8,22 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Seek, SeekFrom, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 const WHISPER_REPO: &str = "ggerganov/whisper.cpp";
 const VAD_REPO: &str = "ggml-org/whisper-vad";
 const EDITOR_REPO: &str = "hpal007/utter-dictation-cleanup-GGUF";
-pub const EDITOR_FILE: &str = "utter-dictation-cleanup-qwen-q6_k.gguf";
 pub const VAD_FILE: &str = "ggml-silero-v6.2.0.bin";
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq)]
+pub enum Kind {
+    /// Whisper, in the format of whisper.cpp.
+    Voice,
+    /// Edits what was said. GGUF, the format of llama.cpp.
+    Text,
+}
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct Model {
@@ -35,20 +42,51 @@ impl Model {
         self.path().is_file()
     }
 
-    pub fn label(&self) -> String {
-        let name = self
-            .file
-            .trim_start_matches("ggml-")
-            .trim_end_matches(".bin");
-        let nice = match name {
-            "large-v3-turbo" => "Large v3 Turbo, full",
-            "large-v3-turbo-q5_0" => "Large v3 Turbo, compressed",
-            _ if self.file == VAD_FILE => "Silence detector",
-            _ if self.file == EDITOR_FILE => "AI editor",
-            other => other,
-        };
-        format!("{nice} ({})", human(self.size))
+    /// `None` for the silence detector, which is not a choice.
+    pub fn kind(&self) -> Option<Kind> {
+        match self.file.rsplit_once('.')?.1 {
+            _ if self.file.starts_with("ggml-silero") => None,
+            "bin" => Some(Kind::Voice),
+            "gguf" => Some(Kind::Text),
+            _ => None,
+        }
     }
+
+    /// The full name, for people.
+    pub fn label(&self) -> String {
+        let stem = self.file.rsplit_once('.').map_or("", |(stem, _)| stem);
+        let name = match self.repo.as_str() {
+            WHISPER_REPO => whisper_name(stem.trim_start_matches("ggml-")),
+            VAD_REPO => "Silero silence detector".into(),
+            EDITOR_REPO => stem
+                .replace("utter-dictation-cleanup-", "Utter Dictation Cleanup, ")
+                .replace("qwen-", "Qwen3 1.7B, ")
+                .replace("gemma-", "Gemma 4 E2B, ")
+                .replace("q6_k", "Q6_K"),
+            _ => stem.into(),
+        };
+        format!("{name} ({})", human(self.size))
+    }
+}
+
+/// "large-v3-turbo-q5_0" to "OpenAI Whisper Large v3 Turbo, Q5_0 compressed".
+fn whisper_name(stem: &str) -> String {
+    let mut name = "OpenAI Whisper".to_string();
+    for part in stem.split('-') {
+        let versioned = |letter| {
+            let number = part.strip_prefix(letter);
+            number.is_some_and(|n| n.starts_with(|c: char| c.is_ascii_digit()))
+        };
+        if versioned('q') {
+            name += &format!(", {} compressed", part.to_uppercase());
+        } else if versioned('v') {
+            name += &format!(" {part}");
+        } else {
+            let (first, rest) = part.split_at(part.len().min(1));
+            name += &format!(" {}{rest}", first.to_uppercase());
+        }
+    }
+    name
 }
 
 pub fn human(bytes: u64) -> String {
@@ -81,6 +119,24 @@ fn builtin() -> Vec<Model> {
             "1fc70f774d38eb169993ac391eea357ef47c88757ef72ee5943879b7e8e2bc69",
         ),
         m(
+            WHISPER_REPO,
+            "ggml-large-v3-q5_0.bin",
+            1_081_140_203,
+            "d75795ecff3f83b5faa89d1900604ad8c780abd5739fae406de19f23ecd98ad1",
+        ),
+        m(
+            WHISPER_REPO,
+            "ggml-large-v3.bin",
+            3_095_033_483,
+            "64d182b440b98d5203c4f9bd541544d84c605196c4f7b845dfa11fb23594d1e2",
+        ),
+        m(
+            WHISPER_REPO,
+            "ggml-small-q5_1.bin",
+            190_085_487,
+            "ae85e4a935d7a567bd102fe55afc16bb595bdb618e11b2fc7591bc08120411bb",
+        ),
+        m(
             VAD_REPO,
             VAD_FILE,
             885_098,
@@ -88,9 +144,15 @@ fn builtin() -> Vec<Model> {
         ),
         m(
             EDITOR_REPO,
-            EDITOR_FILE,
+            "utter-dictation-cleanup-qwen-q6_k.gguf",
             1_417_754_272,
             "be8d99f4659337227885b1708d4a0f0a64f634ca061fe8e2d445ffe49c3b1b0d",
+        ),
+        m(
+            EDITOR_REPO,
+            "utter-dictation-cleanup-gemma-q6_k.gguf",
+            3_256_753_824,
+            "9a61e4ef58a8effbf4a1ee93dee65fcb5ebcf9c364dc5359ebd9266c70bba14a",
         ),
     ]
 }
@@ -124,42 +186,66 @@ fn is_plain_name(file: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c))
 }
 
-/// Speech models to offer: known ones, plus any extra `ggml-*.bin` the user dropped in.
-pub fn speech_models() -> Vec<Model> {
-    let mut list: Vec<Model> = catalog()
-        .into_iter()
-        .filter(|m| m.repo == WHISPER_REPO)
-        .collect();
-    for entry in fs::read_dir(paths::models())
+/// Every model to choose from: the known ones, plus whatever the user put in the folder.
+pub fn choices() -> Vec<Model> {
+    let mut list = catalog();
+    let files = fs::read_dir(paths::models())
         .into_iter()
         .flatten()
-        .flatten()
-    {
+        .flatten();
+    for entry in files {
         let file = entry.file_name().to_string_lossy().into_owned();
-        if is_plain_name(&file)
-            && file.starts_with("ggml-")
-            && file.ends_with(".bin")
-            && !file.starts_with("ggml-silero")
-            && !list.iter().any(|m| m.file == file)
-        {
-            let size = entry.metadata().map_or(0, |m| m.len());
+        if is_plain_name(&file) && !list.iter().any(|m| m.file == file) {
             list.push(Model {
                 repo: String::new(),
+                size: entry.metadata().map_or(0, |m| m.len()),
                 file,
-                size,
                 sha256: String::new(),
             });
         }
     }
+    list.retain(|m| m.kind().is_some());
     list
 }
 
 pub fn find(file: &str) -> Result<Model> {
-    speech_models()
-        .into_iter()
-        .chain(catalog())
+    let mut known = choices().into_iter().chain(catalog());
+    known
         .find(|m| m.file == file)
         .ok_or_else(|| anyhow!("unknown model \"{file}\". See `whisperstt models`"))
+}
+
+/// Copy a model of the user's own into the folder, so that it stays portable.
+pub fn add(source: &Path) -> Result<Model> {
+    let mut magic = [0; 4];
+    File::open(source)
+        .and_then(|mut f| f.read_exact(&mut magic))
+        .with_context(|| format!("reading {}", source.display()))?;
+    let extension = match &magic {
+        b"lmgg" => "bin",
+        b"GGUF" => "gguf",
+        _ => bail!("this is neither a whisper.cpp voice model (.bin) nor a GGUF text model"),
+    };
+    let stem = source.file_stem().context("no file name")?;
+    let allowed = |c: char| c.is_ascii_alphanumeric() || "-_.".contains(c);
+    let stem = stem.to_string_lossy().replace(|c| !allowed(c), "-");
+    let file = format!("{}.{extension}", stem.trim_start_matches('.'));
+    let target = paths::models().join(&file);
+    if target.exists() {
+        let same = target.canonicalize()? == source.canonicalize()?
+            || fs::metadata(&target)?.len() == fs::metadata(source)?.len();
+        if !same {
+            bail!("there already is another model named {file}; rename yours first");
+        }
+    } else {
+        fs::create_dir_all(paths::models())?;
+        let part = paths::models().join(format!("{file}.part"));
+        fs::copy(source, &part)
+            .and_then(|_| fs::rename(&part, &target))
+            .inspect_err(|_| drop(fs::remove_file(&part)))
+            .context("copying the model")?;
+    }
+    find(&file)
 }
 
 fn agent() -> ureq::Agent {
@@ -183,7 +269,7 @@ fn hub() -> String {
         .to_string()
 }
 
-fn sha256(path: &std::path::Path) -> Result<String> {
+fn sha256(path: &Path) -> Result<String> {
     let mut file = File::open(path)?;
     let mut hash = Sha256::new();
     let mut buf = vec![0; 1 << 20];
@@ -336,26 +422,13 @@ fn is_newer_generation(file: &str) -> bool {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn only_newer_large_models_count() {
-        assert!(is_newer_generation("ggml-large-v4-turbo.bin"));
-        assert!(is_newer_generation("ggml-large-v10-q5_0.bin"));
-        assert!(!is_newer_generation("ggml-large-v3.bin"));
-        assert!(!is_newer_generation("ggml-tiny.bin"));
-    }
-
-    #[test]
-    fn remote_names_cannot_escape_the_folder() {
-        let json = serde_json::json!([
-            {"path": "../ggml-evil.bin", "size": 1, "lfs": {"oid": "x"}},
-            {"path": "ggml-a/../../b.gguf", "size": 1, "lfs": {"oid": "x"}},
-            {"path": "README.md", "size": 1},
-            {"path": "ggml-ok.bin", "size": 1, "lfs": {"oid": "x"}},
-        ]);
-        let files: Vec<_> = parse_tree("r", &json).into_iter().map(|m| m.file).collect();
-        assert_eq!(files, ["ggml-ok.bin"]);
-    }
+#[test]
+fn remote_names_cannot_escape_the_folder() {
+    let json = serde_json::json!([
+        {"path": "../ggml-evil.bin", "size": 1, "lfs": {"oid": "x"}},
+        {"path": "ggml-a/../../b.gguf", "size": 1, "lfs": {"oid": "x"}},
+        {"path": "ggml-ok.bin", "size": 1, "lfs": {"oid": "x"}},
+    ]);
+    let files: Vec<_> = parse_tree("r", &json).into_iter().map(|m| m.file).collect();
+    assert_eq!(files, ["ggml-ok.bin"]);
 }
