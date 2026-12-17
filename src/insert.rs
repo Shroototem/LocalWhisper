@@ -187,10 +187,15 @@ fn save(which: paste::ClipboardType) -> Vec<copy::MimeSource> {
     let mut left = MAX_SAVED;
     let mut out = Vec::new();
     for mime in types {
-        // X11 bookkeeping targets carry no content.
+        // X11 bookkeeping targets carry no content. With the last one, which is on what KDE puts on
+        // an empty clipboard, it would not replace the dictated text.
         if matches!(
             mime.as_str(),
-            "TARGETS" | "TIMESTAMP" | "MULTIPLE" | "SAVE_TARGETS"
+            "TARGETS"
+                | "TIMESTAMP"
+                | "MULTIPLE"
+                | "SAVE_TARGETS"
+                | "application/x-kde-onlyReplaceEmpty"
         ) {
             continue;
         }

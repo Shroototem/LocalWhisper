@@ -116,7 +116,7 @@ pub fn read(which: Which, limit: u64) -> Result<Vec<Data>> {
         let target = Atom::from_ne_bytes(target.try_into().expect("has four bytes"));
         let name = reader.conn.get_atom_name(target)?.reply()?.name;
         // Bookkeeping, requests to do something, and references to things in the other program.
-        let not_content: [&[u8]; 11] = [
+        let not_content: [&[u8]; 12] = [
             b"TARGETS",
             b"TIMESTAMP",
             b"MULTIPLE",
@@ -128,6 +128,8 @@ pub fn read(which: Which, limit: u64) -> Result<Vec<Data>> {
             b"BITMAP",
             b"DRAWABLE",
             b"COLORMAP",
+            // KDE puts this on what it fills an empty clipboard with.
+            b"application/x-kde-onlyReplaceEmpty",
         ];
         if not_content.contains(&name.as_slice()) {
             continue;
