@@ -39,6 +39,10 @@ ai_editing = true
 # The text model that does it: a file in models/, see `localwhisper models`. Any GGUF chat model
 # works. If it needs its own instructions, put them in a .txt file with the same name next to it.
 model = "Qwen3.5-2B-Q4_0.gguf"
+# What else the text model is told to do, such as "Make all text upper-case". It is added to the
+# built-in system prompt, or used instead of it.
+prompt = ""
+replace_prompt = false
 # Without AI editing: drop "um", "uh" and stuttered words with simple rules (English only).
 remove_fillers = true
 # Say "new line", "new paragraph" or "scratch that" as its own phrase. "Scratch that" on its own

@@ -57,13 +57,15 @@ pub struct Editor {
 }
 
 impl Editor {
-    pub fn load(file: &str, use_gpu: bool) -> Result<Self> {
+    /// The user's own `prompt` is added to the built-in one, or replaces it.
+    pub fn load(file: &str, prompt: &str, replace: bool, use_gpu: bool) -> Result<Self> {
         let started = Instant::now();
         let (requests, inbox) = channel::<String>();
         let (outbox, replies) = channel();
         let path = paths::models().join(file);
+        let style = instructions(file).with(prompt, replace);
         let thread = std::thread::spawn(move || {
-            if let Err(e) = serve(&path, use_gpu, inbox, &outbox) {
+            if let Err(e) = serve(&path, &style, use_gpu, inbox, &outbox) {
                 let _ = outbox.send(Err(e));
             }
         });
@@ -125,9 +127,69 @@ fn backend() -> Result<&'static LlamaBackend> {
         .map_err(|e| anyhow!("{e}"))
 }
 
+/// How a model is told what to do.
+pub struct Style {
+    pub system: String,
+    examples: &'static [(&'static str, &'static str)],
+    /// What to say before each text, which is then marked as a transcript.
+    lead: Option<String>,
+    /// What to say after the text, if it is marked.
+    rule: String,
+    /// How many times longer than the text a reply may be.
+    growth: usize,
+}
+
+impl Style {
+    fn with(mut self, own: &str, replace: bool) -> Self {
+        let own = own.trim();
+        if own.is_empty() {
+            return self;
+        }
+        // Capitals, for one, take a model several times as many tokens.
+        self.growth = 4;
+        if replace {
+            self.system = own.to_string();
+            // They show what the built-in prompt asks for.
+            self.examples = &[];
+            self.rule = "\n\nReply with the resulting text only, without the tags.".into();
+            return self;
+        }
+        self.system = format!(
+            "{}\n\nMost important, even against the rules above:\n{own}",
+            self.system.trim()
+        );
+        // Small models go by the examples unless they read this last.
+        self.rule = format!("\n\nThis time the cleaned text must also follow this rule: {own}");
+        self
+    }
+}
+
+/// The built-in one for a model.
+pub fn instructions(file: &str) -> Style {
+    let trained = |system| Style {
+        system,
+        examples: &[],
+        lead: None,
+        rule: String::new(),
+        growth: 2,
+    };
+    match std::fs::read_to_string(paths::models().join(file).with_extension("txt")) {
+        Ok(own) => trained(own),
+        Err(_) if file.contains("utter-dictation-cleanup") => trained(SYSTEM.into()),
+        Err(_) => Style {
+            system: GENERAL.into(),
+            examples: &EXAMPLES,
+            lead: Some("Clean up this transcript:\n".into()),
+            rule: String::new(),
+            growth: 2,
+        },
+    }
+}
+
 /// Sends an empty reply once loaded, then one reply per request.
 fn serve(
     path: &Path,
+    style: &Style,
     use_gpu: bool,
     inbox: Receiver<String>,
     outbox: &Sender<Result<String>>,
@@ -136,14 +198,7 @@ fn serve(
     let layers = if use_gpu { 999 } else { 0 };
     let params = LlamaModelParams::default().with_n_gpu_layers(layers);
     let model = LlamaModel::load_from_file(backend, path, &params)?;
-    let own = std::fs::read_to_string(path.with_extension("txt"));
-    let trained = path.to_string_lossy().contains("utter-dictation-cleanup");
-    let (system, examples) = match &own {
-        Ok(own) => (own.as_str(), [].as_slice()),
-        Err(_) if trained => (SYSTEM, [].as_slice()),
-        Err(_) => (GENERAL, EXAMPLES.as_slice()),
-    };
-    let mut session = Session::new(backend, &model, system, examples)?;
+    let mut session = Session::new(backend, &model, style)?;
     // This compiles the GPU programs now, not in the middle of a dictation. It also shows whether
     // the model can do the job at all.
     session.practise().context("this model cannot edit text")?;
@@ -165,20 +220,16 @@ struct Session<'m> {
     /// Some models, such as Qwen3.5, cannot forget single tokens. They go back to this instead.
     start: Option<SeqState>,
     suffix: Vec<LlamaToken>,
+    growth: usize,
 }
 
 impl<'m> Session<'m> {
-    fn new(
-        backend: &LlamaBackend,
-        model: &'m LlamaModel,
-        system: &str,
-        examples: &[(&str, &str)],
-    ) -> Result<Self> {
+    fn new(backend: &LlamaBackend, model: &'m LlamaModel, style: &Style) -> Result<Self> {
         let params = LlamaContextParams::default()
             .with_n_ctx(NonZeroU32::new(CONTEXT as u32))
             .with_n_batch(CONTEXT as u32);
         let ctx = model.new_context(backend, params)?;
-        let (before, after) = frame(model, system, examples)?;
+        let (before, after) = frame(model, style)?;
         let prefix = model.vocab().tokenize(before.as_bytes(), true, true);
         let suffix = model.vocab().tokenize(after.as_bytes(), false, true);
         let mut this = Self {
@@ -188,6 +239,7 @@ impl<'m> Session<'m> {
             prefix: prefix.len(),
             start: None,
             suffix,
+            growth: style.growth,
         };
         this.feed(&prefix, 0, false)?;
         if model.is_hybrid() || model.is_recurrent() {
@@ -241,7 +293,7 @@ impl<'m> Session<'m> {
     fn edit(&mut self, text: &str) -> Result<String> {
         // Dictated text is tokenized as plain text, so it can never forge chat markers.
         let input = self.model.vocab().tokenize(text.as_bytes(), false, false);
-        let limit = input.len() * 3 / 2 + 64;
+        let limit = input.len() * self.growth + 64;
         let mut at = self.prefix;
         if at + input.len() + self.suffix.len() + limit + DRAFT > CONTEXT {
             bail!("text is too long to edit in one piece");
@@ -283,32 +335,34 @@ impl<'m> Session<'m> {
             .iter()
             .flat_map(|&t| vocab.token_to_piece(t, false, None))
             .collect();
-        Ok(String::from_utf8_lossy(&bytes).trim().to_string())
+        let out = String::from_utf8_lossy(&bytes);
+        let out = out.trim().trim_start_matches("<transcript>");
+        Ok(out.trim_end_matches("</transcript>").trim().to_string())
     }
 }
 
 /// What comes before and after the dictated text, in the format the model was trained on.
-fn frame(model: &LlamaModel, system: &str, examples: &[(&str, &str)]) -> Result<(String, String)> {
+fn frame(model: &LlamaModel, style: &Style) -> Result<(String, String)> {
     const TEXT: &str = "<<dictated text>>";
     let template = model.chat_template(None);
     let template = match &template {
         Ok(template) => template.to_str()?,
         Err(_) => CHATML,
     };
-    // Only the general instructions have examples. Those models also need every text marked as such.
-    let task = |text: &str| match examples {
-        [] => text.to_string(),
-        _ => format!("Clean up this transcript:\n<transcript>\n{text}\n</transcript>"),
+    let task = |text: &str| match &style.lead {
+        None => text.to_string(),
+        Some(lead) => format!("{lead}<transcript>\n{text}\n</transcript>"),
     };
-    let mut chat = vec![("system", system.to_string())];
-    for (said, want) in examples {
+    let mut chat = vec![("system", style.system.clone())];
+    for (said, want) in style.examples {
         chat.extend([("user", task(said)), ("assistant", want.to_string())]);
     }
-    chat.push(("user", task(TEXT)));
+    let rule = style.lead.as_ref().map_or("", |_| &style.rule);
+    chat.push(("user", task(TEXT) + rule));
     let filled = fill(template, &chat).or_else(|_| {
         // Some models take no separate instructions, so those go in front of the first text.
         chat.remove(0);
-        chat[0].1 = format!("{}\n\n{}", system.trim(), chat[0].1);
+        chat[0].1 = format!("{}\n\n{}", style.system.trim(), chat[0].1);
         fill(template, &chat)
     })?;
     let (before, after) = filled.split_once(TEXT).context("odd chat format")?;
@@ -385,7 +439,7 @@ fn hears_and_edits() {
         engine.transcribe(&speech).unwrap().text,
         "And so, my fellow Americans, ask not what your country can do for you, ask what you can do for your country."
     );
-    let mut editor = Editor::load(&cfg.text.model, true).unwrap();
+    let mut editor = Editor::load(&cfg.text.model, "", false, true).unwrap();
     for (said, want) in [
         (
             "Let's meet at 2, actually scratch that, let's meet at 3.",

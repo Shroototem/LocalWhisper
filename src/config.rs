@@ -49,6 +49,8 @@ pub struct Audio {
 pub struct Text {
     pub ai_editing: bool,
     pub model: String,
+    pub prompt: String,
+    pub replace_prompt: bool,
     pub remove_fillers: bool,
     pub voice_commands: bool,
     pub trailing_space: bool,

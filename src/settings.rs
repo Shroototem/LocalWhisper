@@ -7,7 +7,7 @@ use crate::daemon::{self, Choice, State};
 use crate::hub::{self, Offer};
 use crate::look::{self, Palette, card};
 use crate::models::Kind;
-use crate::{audio, autostart, keys, pick, stt};
+use crate::{audio, autostart, editor, keys, pick, stt};
 use anyhow::{Result, anyhow, ensure};
 use eframe::egui::{
     self, Button, ComboBox, DragValue, Event, Frame, Label, Margin, RichText, ScrollArea, Stroke,
@@ -562,6 +562,32 @@ impl App {
                     }
                 });
             });
+            if kind == Kind::Text && self.draft.text.ai_editing {
+                let text = &mut self.draft.text;
+                card.row(
+                    "System prompt",
+                    "What the text model is told to do.",
+                    |ui| {
+                        if text.prompt.is_empty() {
+                            if ui.button("Edit the built-in one").clicked() {
+                                text.prompt = editor::instructions(&text.model).system;
+                            }
+                        } else if ui.button("Reset").clicked() {
+                            text.prompt.clear();
+                        }
+                    },
+                );
+                card.wide(|ui| {
+                    let prompt = TextEdit::multiline(&mut text.prompt)
+                        .desired_rows(3)
+                        .desired_width(f32::INFINITY)
+                        .margin(Margin::symmetric(10, 8))
+                        .hint_text("Empty uses the built-in one");
+                    egui::ScrollArea::vertical()
+                        .max_height(220.0)
+                        .show(ui, |ui| ui.add(prompt));
+                });
+            }
         });
     }
 

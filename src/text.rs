@@ -39,7 +39,16 @@ pub fn clean(
         return String::new();
     }
     if language == "en" {
-        match edit(&text).filter(|e| is_plausible(&text, e) && is_same_text(&text, e)) {
+        // With a prompt of their own, users may want any other text. Only nothing at all is wrong.
+        let fits = |e: &String| match cfg.prompt.trim() {
+            "" => is_plausible(&text, e) && is_same_text(&text, e),
+            _ => !e.trim().is_empty(),
+        };
+        let said = match cfg.prompt.trim() {
+            "" => text.clone(),
+            _ => remove_fillers(&text),
+        };
+        match edit(&said).filter(fits) {
             Some(edited) => text = edited,
             None if cfg.remove_fillers => text = remove_fillers(&text),
             None => {}
