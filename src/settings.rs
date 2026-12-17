@@ -86,6 +86,8 @@ struct App {
     /// What the widgets show. Differences from `state.config` are sent to the app.
     draft: Config,
     vocabulary: String,
+    /// The system prompt as shown, also if it is the built-in one.
+    prompt: String,
     replacements: Vec<(String, String)>,
     microphones: Arc<Mutex<Vec<String>>>,
     /// What went wrong in a background thread.
@@ -132,6 +134,7 @@ impl App {
             recording: Recording::Off,
             draft: state.config.clone(),
             vocabulary: String::new(),
+            prompt: String::new(),
             replacements: Vec::new(),
             microphones,
             trouble: Default::default(),
@@ -155,6 +158,11 @@ impl App {
     fn reset(&mut self) {
         self.draft = self.state.config.clone();
         self.vocabulary = self.draft.model.vocabulary.join("\n");
+        let text = &self.draft.text;
+        self.prompt = match text.prompt.trim() {
+            "" => editor::instructions(&text.model).system,
+            _ => text.prompt.clone(),
+        };
         self.replacements = self.draft.text.replacements.clone().into_iter().collect();
     }
 
@@ -198,6 +206,18 @@ impl App {
     /// Apply whatever is different from what the app has.
     fn commit(&mut self) {
         self.draft.model.vocabulary = lines(&self.vocabulary);
+        let built_in = |model: &str| {
+            let original = editor::instructions(model).system;
+            self.prompt.trim() == original.trim() || self.prompt.trim().is_empty()
+        };
+        // Another model may have another built-in prompt.
+        let text = &self.draft.text;
+        if built_in(&self.state.config.text.model) || built_in(&text.model) {
+            self.prompt = editor::instructions(&text.model).system;
+            self.draft.text.prompt.clear();
+        } else {
+            self.draft.text.prompt.clone_from(&self.prompt);
+        }
         self.draft.text.replacements = self
             .replacements
             .iter()
@@ -563,26 +583,22 @@ impl App {
                 });
             });
             if kind == Kind::Text && self.draft.text.ai_editing {
-                let text = &mut self.draft.text;
+                let original = editor::instructions(&self.draft.text.model).system;
+                let edited = self.prompt.trim() != original.trim();
                 card.row(
                     "System prompt",
                     "What the text model is told to do.",
                     |ui| {
-                        if text.prompt.is_empty() {
-                            if ui.button("Edit the built-in one").clicked() {
-                                text.prompt = editor::instructions(&text.model).system;
-                            }
-                        } else if ui.button("Reset").clicked() {
-                            text.prompt.clear();
+                        if ui.add_enabled(edited, Button::new("Reset")).clicked() {
+                            self.prompt = original;
                         }
                     },
                 );
                 card.wide(|ui| {
-                    let prompt = TextEdit::multiline(&mut text.prompt)
+                    let prompt = TextEdit::multiline(&mut self.prompt)
                         .desired_rows(3)
                         .desired_width(f32::INFINITY)
-                        .margin(Margin::symmetric(10, 8))
-                        .hint_text("Empty uses the built-in one");
+                        .margin(Margin::symmetric(10, 8));
                     egui::ScrollArea::vertical()
                         .max_height(220.0)
                         .show(ui, |ui| ui.add(prompt));

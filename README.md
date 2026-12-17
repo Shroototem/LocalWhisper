@@ -110,8 +110,8 @@ downloaded, named after the model and its quantization, and used at once.
   miss some spoken corrections. One of them is `hpal007/utter-dictation-cleanup-GGUF`. If yours was
   trained with its own instructions, put them in a text file with the same name next to it, such as
   `models/my-model.txt` for `models/my-model.gguf`.
-- "System prompt" in the settings adds your own instructions, such as "Make all text upper-case". You
-  can also edit the built-in ones there.
+- "System prompt" in the settings is what the text model is told to do. You can edit it there, and
+  "Reset" brings back the original.
 
 If an edit comes back broken, far too short, or as an answer instead of your words, the app drops it
 and uses simple rules instead.

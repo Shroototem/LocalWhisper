@@ -49,8 +49,8 @@ pub struct Audio {
 pub struct Text {
     pub ai_editing: bool,
     pub model: String,
+    /// Empty for the built-in one.
     pub prompt: String,
-    pub replace_prompt: bool,
     pub remove_fillers: bool,
     pub voice_commands: bool,
     pub trailing_space: bool,
@@ -82,9 +82,12 @@ pub struct Toggle {
 fn parse(user: &str) -> Result<Config> {
     let mut merged: toml::Table = DEFAULT.parse()?;
     let mut user: toml::Table = user.parse()?;
-    // A setting of earlier versions.
+    // Settings of earlier versions.
     if let Some(toml::Value::Table(model)) = user.get_mut("model") {
         model.remove("translate");
+    }
+    if let Some(toml::Value::Table(text)) = user.get_mut("text") {
+        text.remove("replace_prompt");
     }
     merge(&mut merged, user);
     Ok(merged.try_into()?)

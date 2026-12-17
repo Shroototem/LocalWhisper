@@ -57,13 +57,13 @@ pub struct Editor {
 }
 
 impl Editor {
-    /// The user's own `prompt` is added to the built-in one, or replaces it.
-    pub fn load(file: &str, prompt: &str, replace: bool, use_gpu: bool) -> Result<Self> {
+    /// The user's own `prompt` replaces the built-in one, unless it is empty.
+    pub fn load(file: &str, prompt: &str, use_gpu: bool) -> Result<Self> {
         let started = Instant::now();
         let (requests, inbox) = channel::<String>();
         let (outbox, replies) = channel();
         let path = paths::models().join(file);
-        let style = instructions(file).with(prompt, replace);
+        let style = instructions(file).with(prompt);
         let thread = std::thread::spawn(move || {
             if let Err(e) = serve(&path, &style, use_gpu, inbox, &outbox) {
                 let _ = outbox.send(Err(e));
@@ -140,26 +140,24 @@ pub struct Style {
 }
 
 impl Style {
-    fn with(mut self, own: &str, replace: bool) -> Self {
+    fn with(mut self, own: &str) -> Self {
         let own = own.trim();
         if own.is_empty() {
             return self;
         }
-        // Capitals, for one, take a model several times as many tokens.
-        self.growth = 4;
-        if replace {
-            self.system = own.to_string();
-            // They show what the built-in prompt asks for.
+        let new = own.lines().filter(|l| !self.system.contains(l.trim()));
+        let new = new.collect::<Vec<_>>().join("\n");
+        if new.is_empty() || new.len() > 400 {
+            // The examples show what the built-in prompt asks for.
             self.examples = &[];
             self.rule = "\n\nReply with the resulting text only, without the tags.".into();
-            return self;
+        } else {
+            // Small models go by the examples unless they read what is different last.
+            self.rule = format!("\n\nThis time the cleaned text must also follow this rule: {new}");
         }
-        self.system = format!(
-            "{}\n\nMost important, even against the rules above:\n{own}",
-            self.system.trim()
-        );
-        // Small models go by the examples unless they read this last.
-        self.rule = format!("\n\nThis time the cleaned text must also follow this rule: {own}");
+        self.system = own.to_string();
+        // Capitals, for one, take a model several times as many tokens.
+        self.growth = 4;
         self
     }
 }
@@ -439,7 +437,7 @@ fn hears_and_edits() {
         engine.transcribe(&speech).unwrap().text,
         "And so, my fellow Americans, ask not what your country can do for you, ask what you can do for your country."
     );
-    let mut editor = Editor::load(&cfg.text.model, "", false, true).unwrap();
+    let mut editor = Editor::load(&cfg.text.model, "", true).unwrap();
     for (said, want) in [
         (
             "Let's meet at 2, actually scratch that, let's meet at 3.",

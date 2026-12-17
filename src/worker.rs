@@ -215,8 +215,7 @@ impl State {
         // The old text model stays in use while the new one is downloaded.
         let switched = old.text.model != self.cfg.text.model
             && models::find(&self.cfg.text.model).is_ok_and(|m| m.installed());
-        let reworded = (&old.text.prompt, old.text.replace_prompt)
-            != (&self.cfg.text.prompt, self.cfg.text.replace_prompt);
+        let reworded = old.text.prompt != self.cfg.text.prompt;
         if switched || reworded || !self.cfg.text.ai_editing {
             self.editor = None;
         }
@@ -247,7 +246,6 @@ impl State {
         match Editor::load(
             &self.cfg.text.model,
             &self.cfg.text.prompt,
-            self.cfg.text.replace_prompt,
             self.cfg.model.use_gpu,
         ) {
             Ok(editor) => self.editor = Some(editor),
