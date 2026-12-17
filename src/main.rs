@@ -23,6 +23,7 @@ mod supervisor;
 mod text;
 mod tray;
 mod worker;
+mod x11;
 
 use anyhow::Result;
 use clap::{Parser, Subcommand};

@@ -2,9 +2,10 @@
 //!
 //! The window toolkit does not report every key, and KDE acts on global shortcuts like Meta+E
 //! itself. So this listens to the keyboard and mouse directly, on the window's own Wayland
-//! connection, and asks KDE to hold its shortcuts back meanwhile.
+//! connection, and asks KDE to hold its shortcuts back meanwhile. X11 has its own way, in x11/.
 
 use crate::keys::{self, ALT, CTRL, META, SHIFT};
+use crate::x11;
 use anyhow::{Context, Result, bail};
 use raw_window_handle::{HasDisplayHandle, HasWindowHandle, RawDisplayHandle, RawWindowHandle};
 use wayland_backend::client::{Backend, ObjectId};
@@ -34,7 +35,39 @@ pub enum Pressed {
     Cancelled,
 }
 
-pub struct Capture {
+pub enum Capture {
+    Wayland(Box<Wayland>),
+    X11(x11::capture::Capture),
+}
+
+impl Capture {
+    pub fn start(window: &(impl HasWindowHandle + HasDisplayHandle)) -> Result<Self> {
+        Ok(match window.window_handle()?.as_raw() {
+            RawWindowHandle::Xlib(handle) => {
+                Self::X11(x11::capture::Capture::start(handle.window as u32)?)
+            }
+            RawWindowHandle::Xcb(handle) => {
+                Self::X11(x11::capture::Capture::start(handle.window.get())?)
+            }
+            _ => Self::Wayland(Box::new(Wayland::start(window)?)),
+        })
+    }
+
+    /// Call this on every frame.
+    pub fn poll(&mut self) -> Pressed {
+        match self {
+            Self::Wayland(capture) => capture.poll(),
+            Self::X11(capture) => capture.poll(),
+        }
+    }
+
+    /// Whether the window loses the focus just because of this.
+    pub fn takes_focus(&self) -> bool {
+        matches!(self, Self::X11(_))
+    }
+}
+
+pub struct Wayland {
     conn: Connection,
     queue: EventQueue<State>,
     state: State,
@@ -56,14 +89,14 @@ enum Input {
     Button(u32),
 }
 
-impl Capture {
-    pub fn start(window: &(impl HasWindowHandle + HasDisplayHandle)) -> Result<Self> {
+impl Wayland {
+    fn start(window: &(impl HasWindowHandle + HasDisplayHandle)) -> Result<Self> {
         let display = window.display_handle()?;
         let surface = window.window_handle()?;
         let (RawDisplayHandle::Wayland(display), RawWindowHandle::Wayland(surface)) =
             (display.as_raw(), surface.as_raw())
         else {
-            bail!("this needs a Wayland window");
+            bail!("this needs a Wayland or X11 window");
         };
         // SAFETY: both belong to the settings window, which outlives the capture.
         let backend = unsafe { Backend::from_foreign_display(display.display.as_ptr().cast()) };
@@ -100,8 +133,8 @@ impl Capture {
         })
     }
 
-    /// Call this on every frame. The window itself reads the events from the connection.
-    pub fn poll(&mut self) -> Pressed {
+    /// The window itself reads the events from the connection.
+    fn poll(&mut self) -> Pressed {
         if self.queue.dispatch_pending(&mut self.state).is_err() {
             return Pressed::Cancelled;
         }
@@ -109,7 +142,7 @@ impl Capture {
     }
 }
 
-impl Drop for Capture {
+impl Drop for Wayland {
     fn drop(&mut self) {
         if let Some(inhibitor) = &self.inhibitor {
             inhibitor.destroy();
@@ -173,7 +206,7 @@ impl State {
 }
 
 /// Shift, Ctrl, Alt, Meta and the third-level keys. Caps Lock can be a shortcut.
-fn is_modifier(sym: u32) -> bool {
+pub fn is_modifier(sym: u32) -> bool {
     matches!(sym, 0xffe1..=0xffe4 | 0xffe6..=0xffee | 0xfe01..=0xfe13 | 0xff7e)
 }
 

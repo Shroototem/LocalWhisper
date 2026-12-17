@@ -7,7 +7,7 @@ use crate::models::{self, Kind, Model, Updates, VAD_FILE};
 use crate::overlay::{Overlay, Show};
 use crate::tray::{self, Action, Tray, View};
 use crate::worker::{Job, KeyState, Outcome, Report, Worker};
-use crate::{autostart, history, insert, paths, stt};
+use crate::{autostart, history, insert, paths, stt, x11};
 use anyhow::{Context, Result, bail};
 use ksni::blocking::Handle;
 use serde::{Deserialize, Serialize};
@@ -211,10 +211,8 @@ pub fn run(cfg: Config) -> Result<()> {
     if let Some(d) = &daemon.download {
         d.cancel.store(true, Ordering::Relaxed);
     }
-    daemon.worker.finish(daemon.jobs > 0);
-    if let Some(tray) = &daemon.tray {
-        tray.shutdown().wait();
-    }
+    // A dictation that is still being worked on is dropped: quitting does not wait.
+    x11::keyboard::let_go();
     let _ = std::fs::remove_file(paths::socket());
     Ok(())
 }
@@ -506,8 +504,13 @@ impl Daemon {
         if models::find(&new.text.model)?.kind() != Some(Kind::Text) {
             bail!("{} is not a text model", new.text.model);
         }
-        if new.hotkey.key != self.cfg.hotkey.key || self.hotkeys.is_none() {
+        if new.hotkey.key != self.cfg.hotkey.key {
             self.rebind(&new.hotkey.key)?;
+        } else if self.hotkeys.is_none() {
+            // Try again, but a taken key must not keep the other settings from being saved.
+            if let Err(e) = self.rebind(&new.hotkey.key) {
+                eprintln!("the dictation key is still not active: {e:#}");
+            }
         }
         self.overlay.enable(new.overlay.enabled);
         let file = std::mem::replace(&mut new.model.file, self.cfg.model.file.clone());

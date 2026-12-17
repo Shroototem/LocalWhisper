@@ -7,10 +7,8 @@ use crate::models::{self, VAD_FILE};
 use crate::stt::{Engine, Transcript};
 use crate::{history, text};
 use anyhow::{Context, Result};
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::sync::{Arc, Mutex};
-use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 /// "Scratch that" on its own only reaches back this far.
@@ -31,7 +29,6 @@ pub enum Job {
     Reload,
     /// New settings. The speech model is changed with `UseModel` instead.
     Configure(Box<Config>),
-    Quit,
 }
 
 pub enum Outcome {
@@ -79,42 +76,18 @@ impl KeyState {
 
 pub struct Worker {
     tx: Sender<Job>,
-    thread: Option<JoinHandle<()>>,
-    /// It is only loading models, and not for a finished recording.
-    loading: Arc<AtomicBool>,
 }
 
 impl Worker {
     pub fn start(cfg: &Config, keys: KeyState, report: impl Fn(Report) + Send + 'static) -> Self {
         let (tx, rx) = channel();
         let cfg = cfg.clone();
-        let loading = Arc::new(AtomicBool::new(false));
-        let flag = loading.clone();
-        let thread = std::thread::spawn(move || State::new(cfg, keys).run(rx, &flag, report));
-        Self {
-            tx,
-            thread: Some(thread),
-            loading,
-        }
+        std::thread::spawn(move || State::new(cfg, keys).run(rx, report));
+        Self { tx }
     }
 
     pub fn send(&self, job: Job) {
         let _ = self.tx.send(job);
-    }
-
-    /// Before the process ends: wait for running work and release the GPU. Unless a dictation is
-    /// `pending`, models that are still loading are not waited for.
-    pub fn finish(&mut self, pending: bool) {
-        self.send(Job::Quit);
-        let Some(thread) = self.thread.take() else {
-            return;
-        };
-        while !thread.is_finished() {
-            if !pending && self.loading.load(Ordering::SeqCst) {
-                return;
-            }
-            std::thread::sleep(Duration::from_millis(5));
-        }
     }
 }
 
@@ -157,9 +130,8 @@ impl State {
         }
     }
 
-    fn run(mut self, rx: Receiver<Job>, loading: &AtomicBool, report: impl Fn(Report)) {
+    fn run(mut self, rx: Receiver<Job>, report: impl Fn(Report)) {
         loop {
-            loading.store(false, Ordering::SeqCst);
             if let Some(why) = self.trouble.take() {
                 report(Report::NoEditor(why));
             }
@@ -171,13 +143,7 @@ impl State {
                 0 => Duration::MAX,
                 m => Duration::from_secs(m.saturating_mul(60)),
             };
-            let job = rx.recv_timeout(idle);
-            let loads = !matches!(
-                job,
-                Err(_) | Ok(Job::Transcribe(_) | Job::Simulate(_) | Job::Nothing | Job::Quit)
-            );
-            loading.store(loads, Ordering::SeqCst);
-            match job {
+            match rx.recv_timeout(idle) {
                 Ok(Job::Start) if !self.cfg.model.keep_loaded => {}
                 Ok(Job::Nothing) => self.listening = false,
                 Ok(job @ (Job::Start | Job::Listen)) => {
@@ -221,7 +187,7 @@ impl State {
                 Err(RecvTimeoutError::Timeout) => {
                     self.unload();
                 }
-                Ok(Job::Quit) | Err(RecvTimeoutError::Disconnected) => return,
+                Err(RecvTimeoutError::Disconnected) => return,
             }
         }
     }

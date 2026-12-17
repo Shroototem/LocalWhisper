@@ -432,7 +432,7 @@ impl App {
                     (format!("{held} + ..."), true)
                 }
                 Pressed::Waiting(key) | Pressed::Done(key) => (keys::label(&key).join(" + "), true),
-                Pressed::Unusable => ("KDE cannot use that key".into(), true),
+                Pressed::Unusable => ("That key cannot be used".into(), true),
                 Pressed::Cancelled => (String::new(), true),
             },
             Recording::Taken { key, .. } => (keys::label(key).join(" + "), false),
@@ -452,6 +452,7 @@ impl App {
 
     /// Follow the recording of a new dictation key.
     fn record(&mut self, ctx: &egui::Context, frame: &eframe::Frame) {
+        let takes_focus = matches!(&self.recording, Recording::Listening(c) if c.takes_focus());
         let pressed = match &mut self.recording {
             Recording::Asked => {
                 // The click that started it must not be part of it.
@@ -492,7 +493,7 @@ impl App {
                 }
             }
             Pressed::Cancelled => self.recording = Recording::Off,
-            _ if !focused => self.recording = Recording::Off,
+            _ if !focused && !takes_focus => self.recording = Recording::Off,
             _ => {}
         }
     }

@@ -162,6 +162,17 @@ pub fn name_of(keysym: u32) -> Option<String> {
     (!c.is_control() && !c.is_whitespace()).then(|| upper(c).to_string())
 }
 
+/// The X keysym of a Qt key code.
+pub fn keysym(code: i32) -> u32 {
+    if let Some((.., sym)) = KEYS.iter().find(|(_, known, _)| *known == code) {
+        return *sym;
+    }
+    match code {
+        0x0100_0030..=0x0100_0052 => (code - 0x0100_0030) as u32 + 0xffbe,
+        _ => xkbcommon::xkb::utf32_to_keysym(code as u32).raw(),
+    }
+}
+
 /// Put modifiers in front of a name, always in the same order.
 pub fn combine(modifiers: i32, name: &str) -> String {
     let held = MODIFIERS.iter().filter(|(_, flag)| modifiers & flag != 0);

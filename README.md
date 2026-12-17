@@ -34,7 +34,7 @@ In the settings, click the dictation key and press the new one: any key, a combi
 **Meta+E**, or a mouse button. Esc cancels, and left and right click are ignored.
 
 - If another program already uses the key, you are asked first. LocalWhisper only borrows it: the
-  other program gets it back when you pick another key or quit.
+  other program gets it back when you pick another key or quit. On X11 it does so without asking.
 - A mouse button does nothing else while it is the dictation key. Button 5, for example, no longer
   goes forward in the browser until you pick another key or quit.
 - The same goes for a plain key like **F**: you could no longer type it.
@@ -122,7 +122,7 @@ also list them under "Names and words to spell correctly".
 `./localwhisper --help` lists them all. The useful ones:
 
 ```
-./localwhisper toggle                  # bind this to a key on desktops other than KDE
+./localwhisper toggle                  # bind this to a key on Wayland desktops other than KDE
 ./localwhisper settings                # open the settings window
 ./localwhisper status
 ./localwhisper last                    # print the last transcript
@@ -149,11 +149,12 @@ also runs the real models on a short clip.
 
 ## Requirements and limits
 
-- A Wayland desktop with clipboard control and layer-shell: KDE Plasma, Hyprland, Sway and similar.
-  It has only been tested on KDE Plasma 6.8. The hold-to-talk key is KDE-only.
+- Any X11 desktop, or a Wayland desktop with clipboard control and layer-shell: KDE Plasma, Hyprland,
+  Sway and similar. On Wayland it has only been tested on KDE Plasma 6.8, and the hold-to-talk key is
+  KDE-only.
 - A PC processor with AVX2 (any since about 2015) and any GPU with Vulkan drivers. Turn off
   "Use the graphics card" for CPU only, which is much slower.
-- Write access to `/dev/uinput`, to press the paste keys. Steam and KDE Connect both set this up.
+- On Wayland, write access to `/dev/uinput`, to press the paste keys. Steam and KDE Connect both set this up.
   Without it the text is copied and you press Ctrl+V. To allow it yourself, put this in
   `/etc/udev/rules.d/60-uinput.rules` and reboot:
   `KERNEL=="uinput", SUBSYSTEM=="misc", TAG+="uaccess", OPTIONS+="static_node=uinput"`
@@ -165,7 +166,7 @@ also runs the real models on a short clip.
 through llama.cpp), `insert` pastes it and restores your clipboard, `daemon` ties it together, and
 `supervisor` restarts it after a crash.
 For that last part the app runs as two processes of the same program: a tiny watcher and the app.
-`hotkey` gets the dictation key from KDE. `settings` is the settings window (`look` is its style,
+`hotkey` gets the dictation key from KDE, and `x11/` has everything for X11 desktops. `settings` is the settings window (`look` is its style,
 `capture` records a new key, `pick` asks for a file), a third process that only exists while the window is open.
 `models` downloads and lists the models, `hub` looks them up on Hugging Face, `gguf` looks into GGUF files, and `convert` makes them from
 safetensors.

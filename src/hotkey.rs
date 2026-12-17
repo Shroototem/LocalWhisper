@@ -1,6 +1,6 @@
 //! Global shortcuts through KDE's own shortcut service. It reports both press and release, needs
-//! no root, and lists the shortcut in System Settings. Other desktops can bind
-//! `localwhisper toggle` in their keyboard settings instead.
+//! no root, and lists the shortcut in System Settings. X11 desktops of any kind have their own way,
+//! in x11/hotkey.rs. Others can bind `localwhisper toggle` in their keyboard settings instead.
 //!
 //! KDE has no shortcuts for mouse buttons, but it can turn a button into a key. The dictation
 //! button becomes F19, and F19 the shortcut. That, and any shortcut taken over from another
@@ -8,6 +8,7 @@
 
 use crate::keys::{self, Trigger};
 use crate::paths;
+use crate::x11;
 use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 use std::process::Command;
@@ -58,14 +59,60 @@ pub enum Key {
     Cancel,
 }
 
-pub struct Hotkeys {
-    accel: Proxy<'static>,
+pub enum Hotkeys {
+    Kde(Kde),
+    X11(x11::hotkey::Hotkeys),
 }
 
 impl Hotkeys {
     /// Grab the dictation key and report presses to `on_key` from a background thread.
-    /// `take` allows taking the key from another program.
+    /// `take` allows taking the key from another program, which only KDE can do.
     pub fn register(key: &str, take: bool, on_key: impl Fn(Key) + Send + 'static) -> Result<Self> {
+        if x11::active() {
+            return x11::hotkey::Hotkeys::register(key, on_key).map(Self::X11);
+        }
+        Kde::register(key, take, on_key).map(Self::Kde)
+    }
+
+    /// The program that already uses this key, if it can be taken from there.
+    pub fn holder(&self, key: &str) -> Result<Option<String>> {
+        match self {
+            Self::Kde(kde) => kde.holder(key),
+            Self::X11(_) => Ok(None),
+        }
+    }
+
+    /// Move to another key, taking it from another program if need be. The old one stays when
+    /// that fails.
+    pub fn change(&self, old: &str, new: &str) -> Result<()> {
+        match self {
+            Self::Kde(kde) => kde.change(old, new),
+            Self::X11(x11) => x11.change(old, new),
+        }
+    }
+
+    /// Esc belongs to us only while recording.
+    pub fn grab_escape(&self, on: bool) -> Result<()> {
+        match self {
+            Self::Kde(kde) => kde.grab_escape(on),
+            Self::X11(x11) => x11.grab_escape(on),
+        }
+    }
+
+    pub fn release(&self) {
+        match self {
+            Self::Kde(kde) => kde.release(),
+            Self::X11(x11) => x11.release(),
+        }
+    }
+}
+
+pub struct Kde {
+    accel: Proxy<'static>,
+}
+
+impl Kde {
+    fn register(key: &str, take: bool, on_key: impl Fn(Key) + Send + 'static) -> Result<Self> {
         keys::parse(key)?;
         let conn = Connection::session()?;
         if !DBusProxy::new(&conn)?.name_has_owner(SERVICE.try_into()?)? {
@@ -173,8 +220,7 @@ impl Hotkeys {
         Ok(holders)
     }
 
-    /// The program that already uses this key.
-    pub fn holder(&self, key: &str) -> Result<Option<String>> {
+    fn holder(&self, key: &str) -> Result<Option<String>> {
         match keys::parse(key)? {
             (modifiers, Trigger::Key(code)) => {
                 let others = self.others(modifiers | code)?;
@@ -207,9 +253,7 @@ impl Hotkeys {
         }
     }
 
-    /// Move to another key, taking it from another program if need be. The old one stays when
-    /// that fails.
-    pub fn change(&self, old: &str, new: &str) -> Result<()> {
+    fn change(&self, old: &str, new: &str) -> Result<()> {
         self.bind(new, true).inspect_err(|_| {
             if let Err(e) = self.bind(old, true) {
                 eprintln!("going back to {old}: {e:#}");
@@ -222,8 +266,7 @@ impl Hotkeys {
         Ok(self.accel.call("setShortcut", &args)?)
     }
 
-    /// Esc belongs to us only while recording.
-    pub fn grab_escape(&self, on: bool) -> Result<()> {
+    fn grab_escape(&self, on: bool) -> Result<()> {
         if on {
             self.set(&CANCEL, ESCAPE)?;
         } else {
@@ -234,7 +277,7 @@ impl Hotkeys {
         Ok(())
     }
 
-    pub fn release(&self) {
+    fn release(&self) {
         let _ = self.grab_escape(false);
         // Being inactive is not enough: KDE would still list the key as ours.
         let _ = self.set(&DICTATE, 0);
@@ -248,9 +291,12 @@ impl Hotkeys {
 /// Free shortcuts a crashed instance left behind. KDE keeps them grabbed otherwise, which would
 /// leave Esc dead everywhere if the crash happened while recording.
 pub fn release_stale() -> Result<()> {
+    if x11::active() {
+        return Ok(()); // The X server does that by itself.
+    }
     let conn = Connection::session()?;
     let accel = Proxy::new(&conn, SERVICE, "/kglobalaccel", "org.kde.KGlobalAccel")?;
-    Hotkeys { accel }.release();
+    Kde { accel }.release();
     Ok(())
 }
 

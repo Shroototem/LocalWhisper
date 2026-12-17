@@ -1,7 +1,10 @@
 //! Puts text into whatever window has focus: fill the clipboard, press the paste keys through a
-//! virtual keyboard, then put the old clipboard back.
+//! virtual keyboard, then put the old clipboard back. On X11 the X server does both.
 
 use crate::config::{Insert, Method};
+use crate::x11;
+use crate::x11::clipboard::Which;
+use crate::x11::keyboard::Keyboard;
 use anyhow::{Context, Result, bail};
 use evdev::uinput::VirtualDevice;
 use evdev::{AttributeSet, EventType, InputEvent, KeyCode};
@@ -15,15 +18,33 @@ const MAX_SAVED: u64 = 64 << 20;
 
 pub struct Inserter {
     cfg: Insert,
-    keyboard: Option<(VirtualDevice, Vec<KeyCode>)>,
+    keys: Keys,
     /// Clipboard and primary selection from before the last paste.
-    saved: Option<[Vec<copy::MimeSource>; 2]>,
+    saved: Option<Saved>,
+}
+
+/// How the paste keys are pressed.
+enum Keys {
+    /// Not at all, the text is only copied.
+    None,
+    Device(VirtualDevice, Vec<KeyCode>),
+    /// The main key, for keyboards without Latin letters.
+    X11(KeyCode),
+}
+
+enum Saved {
+    Wayland([Vec<copy::MimeSource>; 2]),
+    X11([Vec<x11::clipboard::Data>; 2]),
 }
 
 impl Inserter {
     pub fn new(cfg: &Insert) -> Result<Self> {
-        let keyboard = match cfg.method {
-            Method::Copy => None,
+        let keys = match cfg.method {
+            Method::Copy => Keys::None,
+            Method::Paste if x11::active() => {
+                let keys = parse_keys(&cfg.paste_keys)?;
+                Keys::X11(*keys.last().context("paste_keys is empty")?)
+            }
             Method::Paste => {
                 let keys = parse_keys(&cfg.paste_keys)?;
                 let device = VirtualDevice::builder()
@@ -39,12 +60,12 @@ impl Inserter {
                             .build()
                     })
                     .context("cannot open /dev/uinput, so text can only be copied (see README)")?;
-                Some((device, keys))
+                Keys::Device(device, keys)
             }
         };
         Ok(Self {
             cfg: cfg.clone(),
-            keyboard,
+            keys,
             saved: None,
         })
     }
@@ -52,19 +73,38 @@ impl Inserter {
     pub fn copy_only(cfg: &Insert) -> Self {
         Self {
             cfg: cfg.clone(),
-            keyboard: None,
+            keys: Keys::None,
             saved: None,
         }
     }
 
     /// Follow up with [`Self::restore_clipboard`].
     pub fn insert(&mut self, text: &str) -> Result<()> {
-        let Some((device, keys)) = &mut self.keyboard else {
-            return copy(text);
+        let (device, keys) = match &mut self.keys {
+            Keys::None => return copy(text),
+            Keys::Device(device, keys) => (device, keys),
+            Keys::X11(main) => {
+                let keyboard = Keyboard::open()?;
+                let both = [Which::Regular, Which::Primary];
+                if self.cfg.restore_clipboard {
+                    self.saved = Some(Saved::X11(both.map(|which| {
+                        x11::clipboard::read(which, MAX_SAVED).unwrap_or_else(|e| {
+                            eprintln!("reading the clipboard: {e:#}");
+                            Vec::new()
+                        })
+                    })));
+                }
+                x11::clipboard::set_text(text, &both, true)?;
+                sleep(Duration::from_millis(40));
+                let position = main.code() as u8 + 8;
+                return keyboard
+                    .press(&self.cfg.paste_keys, position)
+                    .context("pressing the paste keys");
+            }
         };
         if self.cfg.restore_clipboard {
-            self.saved =
-                Some([paste::ClipboardType::Regular, paste::ClipboardType::Primary].map(save));
+            let both = [paste::ClipboardType::Regular, paste::ClipboardType::Primary];
+            self.saved = Some(Saved::Wayland(both.map(save)));
         }
         // Terminals paste from the primary selection, everything else from the clipboard.
         set(text, copy::ClipboardType::Both, true)?;
@@ -79,11 +119,23 @@ impl Inserter {
 
     /// Put back what was on the clipboard before the last paste.
     pub fn restore_clipboard(&mut self) {
-        if let Some([regular, primary]) = self.saved.take() {
-            // Slow apps fetch the clipboard a little after the key press.
-            sleep(Duration::from_millis(500));
-            restore(copy::ClipboardType::Regular, regular);
-            restore(copy::ClipboardType::Primary, primary);
+        let Some(saved) = self.saved.take() else {
+            return;
+        };
+        // Slow apps fetch the clipboard a little after the key press.
+        sleep(Duration::from_millis(500));
+        match saved {
+            Saved::Wayland([regular, primary]) => {
+                restore(copy::ClipboardType::Regular, regular);
+                restore(copy::ClipboardType::Primary, primary);
+            }
+            Saved::X11([regular, primary]) => {
+                for (which, data) in [(Which::Regular, regular), (Which::Primary, primary)] {
+                    if let Err(e) = x11::clipboard::put_back(which, data) {
+                        eprintln!("restoring the clipboard: {e:#}");
+                    }
+                }
+            }
         }
     }
 }
@@ -91,14 +143,17 @@ impl Inserter {
 impl Inserter {
     /// Press Backspace `count` times. Does nothing in copy-only mode.
     pub fn erase(&mut self, count: usize) -> Result<()> {
-        if let Some((device, _)) = &mut self.keyboard {
-            for _ in 0..count {
-                for value in [1, 0] {
-                    let key = KeyCode::KEY_BACKSPACE.code();
-                    device.emit(&[InputEvent::new(EventType::KEY.0, key, value)])?;
-                }
-                sleep(Duration::from_millis(2));
+        let device = match &mut self.keys {
+            Keys::None => return Ok(()),
+            Keys::X11(_) => return Keyboard::open()?.erase(count),
+            Keys::Device(device, _) => device,
+        };
+        for _ in 0..count {
+            for value in [1, 0] {
+                let key = KeyCode::KEY_BACKSPACE.code();
+                device.emit(&[InputEvent::new(EventType::KEY.0, key, value)])?;
             }
+            sleep(Duration::from_millis(2));
         }
         Ok(())
     }
@@ -106,6 +161,10 @@ impl Inserter {
 
 /// Plain copy that stays on the clipboard.
 pub fn copy(text: &str) -> Result<()> {
+    if x11::active() {
+        return x11::clipboard::set_text(text, &[Which::Regular], false)
+            .context("setting the clipboard");
+    }
     set(text, copy::ClipboardType::Regular, false)
 }
 

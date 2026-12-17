@@ -1,6 +1,7 @@
 //! The small pill at the bottom of the screen: live waveform while recording, dots while working.
 
 use crate::audio::Level;
+use crate::x11;
 use anyhow::{Context, Result, anyhow};
 use smithay_client_toolkit::compositor::{
     CompositorHandler, CompositorState, FrameCallbackData, Region,
@@ -27,8 +28,8 @@ use smithay_client_toolkit::{delegate_registry, registry_handlers};
 use std::time::{Duration, Instant};
 use tiny_skia::{Color, FillRule, Paint, PathBuilder, Pixmap, Stroke, Transform as Tf};
 
-const WIDTH: u32 = 176;
-const HEIGHT: u32 = 44;
+pub const WIDTH: u32 = 176;
+pub const HEIGHT: u32 = 44;
 const BARS: usize = 25;
 const FADE: f32 = 0.12;
 
@@ -68,7 +69,12 @@ impl Overlay {
             let (tx, rx) = channel::channel();
             let level = self.level.clone();
             std::thread::spawn(move || {
-                if let Err(e) = run(rx, level) {
+                let pill = Pill::new(level);
+                let result = match x11::active() {
+                    true => x11::overlay::run(rx, pill),
+                    false => run(rx, pill),
+                };
+                if let Err(e) = result {
                     eprintln!("overlay unavailable: {e:#}");
                 }
             });
@@ -86,6 +92,77 @@ impl Overlay {
     }
 }
 
+/// What the overlay shows, and how it moves.
+pub struct Pill {
+    show: Show,
+    since: Instant,
+    level: Level,
+    levels: [f32; BARS],
+    last_shift: Instant,
+    opacity: f32,
+    last_frame: Instant,
+}
+
+impl Pill {
+    fn new(level: Level) -> Self {
+        let now = Instant::now();
+        Self {
+            show: Show::Hidden,
+            since: now,
+            level,
+            levels: [0.0; BARS],
+            last_shift: now,
+            opacity: 0.0,
+            last_frame: now,
+        }
+    }
+
+    pub fn set(&mut self, show: Show) {
+        if show == Show::Recording {
+            self.levels = [0.0; BARS];
+        }
+        self.show = show;
+        self.since = Instant::now();
+    }
+
+    pub fn hidden(&self) -> bool {
+        self.show == Show::Hidden
+    }
+
+    /// Fade in from here.
+    pub fn open(&mut self) {
+        self.opacity = 0.0;
+        self.last_frame = Instant::now();
+    }
+
+    /// `None` when it has faded out.
+    pub fn frame(&mut self, scale: u32) -> Option<Pixmap> {
+        let now = Instant::now();
+        let dt = (now - self.last_frame).as_secs_f32().min(0.1);
+        self.last_frame = now;
+        if self.show == Show::Error && self.since.elapsed() > Duration::from_millis(900) {
+            self.show = Show::Hidden;
+        }
+        let visible = !self.hidden();
+        self.opacity = (self.opacity + if visible { dt } else { -dt } / FADE).clamp(0.0, 1.0);
+        if !visible && self.opacity == 0.0 {
+            return None;
+        }
+        if now - self.last_shift > Duration::from_millis(45) {
+            self.last_shift = now;
+            self.levels.rotate_left(1);
+            self.levels[BARS - 1] = self.level.get();
+        }
+        Some(paint(
+            self.show,
+            &self.levels,
+            self.since.elapsed().as_secs_f32(),
+            self.opacity,
+            scale,
+        ))
+    }
+}
+
 struct App {
     registry: RegistryState,
     outputs: OutputState,
@@ -97,21 +174,14 @@ struct App {
     surface: Option<LayerSurface>,
     configured: bool,
     scale: i32,
-    show: Show,
-    since: Instant,
-    level: Level,
-    levels: [f32; BARS],
-    last_shift: Instant,
-    opacity: f32,
-    last_frame: Instant,
+    pill: Pill,
 }
 
-fn run(rx: channel::Channel<Show>, level: Level) -> Result<()> {
+fn run(rx: channel::Channel<Show>, pill: Pill) -> Result<()> {
     let conn = Connection::connect_to_env().context("no Wayland display")?;
     let (globals, queue) = registry_queue_init(&conn)?;
     let qh: QueueHandle<App> = queue.handle();
     let shm = Shm::bind(&globals, &qh)?;
-    let now = Instant::now();
     let mut app = App {
         registry: RegistryState::new(&globals),
         outputs: OutputState::new(&globals, &qh),
@@ -123,13 +193,7 @@ fn run(rx: channel::Channel<Show>, level: Level) -> Result<()> {
         surface: None,
         configured: false,
         scale: 1,
-        show: Show::Hidden,
-        since: now,
-        level,
-        levels: [0.0; BARS],
-        last_shift: now,
-        opacity: 0.0,
-        last_frame: now,
+        pill,
     };
     let mut events: EventLoop<App> = EventLoop::try_new()?;
     let handle = events.handle();
@@ -150,11 +214,7 @@ fn run(rx: channel::Channel<Show>, level: Level) -> Result<()> {
 
 impl App {
     fn set(&mut self, show: Show) {
-        if show == Show::Recording {
-            self.levels = [0.0; BARS];
-        }
-        self.show = show;
-        self.since = Instant::now();
+        self.pill.set(show);
         if show != Show::Hidden && self.surface.is_none() {
             self.open();
         }
@@ -179,32 +239,17 @@ impl App {
         }
         layer.commit();
         self.configured = false;
-        self.opacity = 0.0;
-        self.last_frame = Instant::now();
+        self.pill.open();
         self.surface = Some(layer);
     }
 
     fn draw(&mut self) {
-        let now = Instant::now();
-        let dt = (now - self.last_frame).as_secs_f32().min(0.1);
-        self.last_frame = now;
-        if self.show == Show::Error && self.since.elapsed() > Duration::from_millis(900) {
-            self.show = Show::Hidden;
-        }
-        let visible = self.show != Show::Hidden;
-        self.opacity = (self.opacity + if visible { dt } else { -dt } / FADE).clamp(0.0, 1.0);
-        if !visible && self.opacity == 0.0 {
+        let scale = self.scale.max(1) as u32;
+        let Some(picture) = self.pill.frame(scale) else {
             self.surface = None;
             return;
-        }
-        if now - self.last_shift > Duration::from_millis(45) {
-            self.last_shift = now;
-            self.levels.rotate_left(1);
-            self.levels[BARS - 1] = self.level.get();
-        }
-
+        };
         let Some(layer) = &self.surface else { return };
-        let scale = self.scale.max(1) as u32;
         let (w, h) = (WIDTH * scale, HEIGHT * scale);
         let Ok((buffer, canvas)) =
             self.pool
@@ -212,13 +257,6 @@ impl App {
         else {
             return;
         };
-        let picture = paint(
-            self.show,
-            &self.levels,
-            self.since.elapsed().as_secs_f32(),
-            self.opacity,
-            scale,
-        );
         for (to, from) in canvas
             .chunks_exact_mut(4)
             .zip(picture.data().chunks_exact(4))
