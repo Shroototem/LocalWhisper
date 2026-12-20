@@ -519,7 +519,7 @@ impl Daemon {
 
     /// Change one setting, or leave everything as it was and say why.
     fn set(&mut self, setting: &str, value: &str) -> Result<()> {
-        let value: toml::Value = serde_json::from_str(value)?;
+        let value: serde_json::Value = serde_json::from_str(value)?;
         if setting == "model.file" {
             return self.use_model(value.as_str().context("not a file name")?);
         }

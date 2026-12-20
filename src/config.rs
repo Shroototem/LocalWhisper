@@ -1,7 +1,9 @@
 use crate::paths;
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
+use serde_json::Value as Json;
 use std::collections::BTreeMap;
+use toml_edit::{DocumentMut, Item, TableLike, Value, table};
 
 const DEFAULT: &str = include_str!("config.default.toml");
 
@@ -81,27 +83,28 @@ pub struct Toggle {
 
 /// User settings laid over the defaults, so a partial or older file keeps working.
 fn parse(user: &str) -> Result<Config> {
-    let mut merged: toml::Table = DEFAULT.parse()?;
-    let mut user: toml::Table = user.parse()?;
+    let mut merged: DocumentMut = DEFAULT.parse()?;
+    let mut user: DocumentMut = user.parse()?;
     // Settings of earlier versions.
-    if let Some(toml::Value::Table(model)) = user.get_mut("model") {
-        model.remove("translate");
+    for (section, old) in [("model", "translate"), ("text", "replace_prompt")] {
+        if let Some(section) = user.get_mut(section).and_then(Item::as_table_like_mut) {
+            section.remove(old);
+        }
     }
-    if let Some(toml::Value::Table(text)) = user.get_mut("text") {
-        text.remove("replace_prompt");
-    }
-    merge(&mut merged, user);
-    Ok(merged.try_into()?)
+    merge(merged.as_table_mut(), user.as_table());
+    Ok(toml_edit::de::from_document(merged)?)
 }
 
-fn merge(base: &mut toml::Table, over: toml::Table) {
-    for (key, value) in over {
-        match (base.get_mut(&key), value) {
-            (Some(toml::Value::Table(b)), toml::Value::Table(o)) => merge(b, o),
-            (_, value) => {
-                base.insert(key, value);
-            }
+fn merge(base: &mut dyn TableLike, over: &dyn TableLike) {
+    for (key, value) in over.iter() {
+        let both = (base.get_mut(key), value.as_table_like());
+        if let (Some(old), Some(over)) = both
+            && let Some(old) = old.as_table_like_mut()
+        {
+            merge(old, over);
+            continue;
         }
+        base.insert(key, value.clone());
     }
 }
 
@@ -121,7 +124,7 @@ pub fn load() -> Result<Config> {
 }
 
 /// What the settings file and the settings would be with one of them changed. Nothing is written.
-pub fn changed(setting: &str, value: toml::Value) -> Result<(String, Config)> {
+pub fn changed(setting: &str, value: Json) -> Result<(String, Config)> {
     let text = with_value(&std::fs::read_to_string(paths::config())?, setting, value)?;
     let config = parse(&text)?;
     Ok((text, config))
@@ -133,13 +136,12 @@ pub fn write(text: &str) -> Result<()> {
 }
 
 /// Change one setting, such as "model.file".
-pub fn save(setting: &str, value: impl Into<toml::Value>) -> Result<()> {
+pub fn save(setting: &str, value: impl Into<Json>) -> Result<()> {
     write(&changed(setting, value.into())?.0)
 }
 
 /// Edits in place, so the user's comments and layout stay.
-fn with_value(text: &str, setting: &str, value: toml::Value) -> Result<String> {
-    use toml_edit::{DocumentMut, Item, Value, table};
+fn with_value(text: &str, setting: &str, value: Json) -> Result<String> {
     let (section, key) = setting.split_once('.').context("no such setting")?;
     let mut doc: DocumentMut = text.parse()?;
     let section = doc
@@ -147,15 +149,15 @@ fn with_value(text: &str, setting: &str, value: toml::Value) -> Result<String> {
         .or_insert_with(table)
         .as_table_like_mut()
         .context("not a settings section")?;
-    if let toml::Value::Table(entries) = value {
+    if let Json::Object(entries) = value {
         let slot = section.entry(key).or_insert_with(table);
         let slot = slot.as_table_like_mut().context("not a list of pairs")?;
         slot.clear();
-        for (name, value) in entries {
-            slot.insert(&name, Item::Value(value.to_string().parse()?));
+        for (name, value) in &entries {
+            slot.insert(name, Item::Value(toml(value)?));
         }
     } else {
-        let mut new: Value = value.to_string().parse()?;
+        let mut new = toml(&value)?;
         match section.get_mut(key) {
             Some(old) => {
                 if let Some(old) = old.as_value() {
@@ -169,6 +171,20 @@ fn with_value(text: &str, setting: &str, value: toml::Value) -> Result<String> {
         }
     }
     Ok(doc.to_string())
+}
+
+/// A setting as it is written in the file.
+fn toml(value: &Json) -> Result<Value> {
+    Ok(match value {
+        Json::Bool(on) => (*on).into(),
+        Json::Number(n) => match n.as_i64() {
+            Some(whole) => whole.into(),
+            None => n.as_f64().context("not a number")?.into(),
+        },
+        Json::String(text) => text.as_str().into(),
+        Json::Array(items) => Value::Array(items.iter().map(toml).collect::<Result<_>>()?),
+        _ => bail!("not a value a setting can have"),
+    })
 }
 
 #[cfg(test)]
