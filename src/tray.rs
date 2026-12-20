@@ -79,20 +79,24 @@ impl ksni::Tray for Tray {
             None => Look::Ready,
         };
         let pixels = |size| {
-            let image = icon::draw(size, look)?;
-            let data = image.pixels().iter().flat_map(|p| {
-                let c = p.demultiply();
-                [c.alpha(), c.red(), c.green(), c.blue()]
+            let image = icon::draw(size, look);
+            // Not premultiplied here.
+            let data = image.data.chunks_exact(4).flat_map(|p| {
+                let straight = |c: u8| match p[3] {
+                    0 => 0,
+                    a => ((u32::from(c) * 255 + u32::from(a) / 2) / u32::from(a)).min(255) as u8,
+                };
+                [p[3], straight(p[0]), straight(p[1]), straight(p[2])]
             });
-            Some(ksni::Icon {
+            ksni::Icon {
                 width: size as i32,
                 height: size as i32,
                 data: data.collect(),
-            })
+            }
         };
         [16, 22, 24, 32, 44, 48, 64, 96]
             .into_iter()
-            .filter_map(pixels)
+            .map(pixels)
             .collect()
     }
 

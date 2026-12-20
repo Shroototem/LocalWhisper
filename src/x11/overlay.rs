@@ -41,7 +41,7 @@ pub fn run(rx: Channel<Show>, mut pill: Pill) -> Result<()> {
         }
         while conn.poll_for_event()?.is_some() {}
         match (pill.frame(scale), &surface) {
-            (Some(picture), Some(surface)) => surface.draw(&conn, picture.data())?,
+            (Some(picture), Some(surface)) => surface.draw(&conn, &picture.data)?,
             _ => {
                 if let Some(surface) = surface.take() {
                     conn.destroy_window(surface.window)?;

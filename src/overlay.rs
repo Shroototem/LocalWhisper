@@ -1,6 +1,7 @@
 //! The small pill at the bottom of the screen: live waveform while recording, dots while working.
 
 use crate::audio::Level;
+use crate::icon::Picture;
 use crate::x11;
 use anyhow::{Context, Result, anyhow};
 use smithay_client_toolkit::compositor::{
@@ -26,7 +27,6 @@ use smithay_client_toolkit::shell::wlr_layer::{
 use smithay_client_toolkit::shm::{Shm, ShmHandler, slot::SlotPool};
 use smithay_client_toolkit::{delegate_registry, registry_handlers};
 use std::time::{Duration, Instant};
-use tiny_skia::{Color, FillRule, Paint, PathBuilder, Pixmap, Stroke, Transform as Tf};
 
 pub const WIDTH: u32 = 176;
 pub const HEIGHT: u32 = 44;
@@ -136,7 +136,7 @@ impl Pill {
     }
 
     /// `None` when it has faded out.
-    pub fn frame(&mut self, scale: u32) -> Option<Pixmap> {
+    pub fn frame(&mut self, scale: u32) -> Option<Picture> {
         let now = Instant::now();
         let dt = (now - self.last_frame).as_secs_f32().min(0.1);
         self.last_frame = now;
@@ -257,10 +257,7 @@ impl App {
         else {
             return;
         };
-        for (to, from) in canvas
-            .chunks_exact_mut(4)
-            .zip(picture.data().chunks_exact(4))
-        {
+        for (to, from) in canvas.chunks_exact_mut(4).zip(picture.data.chunks_exact(4)) {
             to.copy_from_slice(&[from[2], from[1], from[0], from[3]]);
         }
         let surface = layer.wl_surface();
@@ -273,30 +270,23 @@ impl App {
     }
 }
 
-fn paint(show: Show, levels: &[f32], time: f32, opacity: f32, scale: u32) -> Pixmap {
+fn paint(show: Show, levels: &[f32], time: f32, opacity: f32, scale: u32) -> Picture {
     let (w, h) = (WIDTH as f32, HEIGHT as f32);
-    let mut pix = Pixmap::new(WIDTH * scale, HEIGHT * scale).expect("size is not zero");
-    let tf = Tf::from_scale(scale as f32, scale as f32);
-    let fill = |pix: &mut Pixmap, x: f32, y: f32, w: f32, h: f32, c: [f32; 4]| {
-        if let Some(path) = pill(x, y, w, h) {
-            let mut paint = Paint {
-                anti_alias: true,
-                ..Paint::default()
-            };
-            let [r, g, b, a] = c;
-            paint.set_color(Color::from_rgba(r, g, b, (a * opacity).clamp(0.0, 1.0)).unwrap());
-            pix.fill_path(&path, &paint, FillRule::Winding, tf, None);
-        }
+    let mut pix = Picture::new(WIDTH * scale, HEIGHT * scale);
+    let scale = scale as f32;
+    // A rectangle with fully rounded ends.
+    let mut pill = |x: f32, y: f32, w: f32, h: f32, line: Option<f32>, [r, g, b, a]: [f32; 4]| {
+        let rect = [x, y, w, h].map(|v| v * scale);
+        let color = [r, g, b, (a * opacity).clamp(0.0, 1.0)];
+        pix.rounded(
+            rect,
+            w.min(h) / 2.0 * scale,
+            line.map(|l| l * scale),
+            |_, _| color,
+        );
     };
-    fill(&mut pix, 0.0, 0.0, w, h, [0.07, 0.07, 0.09, 0.94]);
-    if let Some(path) = pill(0.5, 0.5, w - 1.0, h - 1.0) {
-        let mut paint = Paint {
-            anti_alias: true,
-            ..Paint::default()
-        };
-        paint.set_color(Color::from_rgba(1.0, 1.0, 1.0, 0.14 * opacity).unwrap());
-        pix.stroke_path(&path, &paint, &Stroke::default(), tf, None);
-    }
+    pill(0.0, 0.0, w, h, None, [0.07, 0.07, 0.09, 0.94]);
+    pill(0.5, 0.5, w - 1.0, h - 1.0, Some(1.0), [1.0, 1.0, 1.0, 0.14]);
 
     match show {
         Show::Recording | Show::Locked => {
@@ -312,14 +302,8 @@ fn paint(show: Show, levels: &[f32], time: f32, opacity: f32, scale: u32) -> Pix
                 let tall = 3.0 + level.powf(1.3) * 25.0 * (0.35 + 0.65 * edge);
                 let mut c = color;
                 c[3] *= 0.35 + 0.65 * edge;
-                fill(
-                    &mut pix,
-                    left + i as f32 * step - 1.5,
-                    (h - tall) / 2.0,
-                    3.0,
-                    tall,
-                    c,
-                );
+                let x = left + i as f32 * step - 1.5;
+                pill(x, (h - tall) / 2.0, 3.0, tall, None, c);
             }
         }
         Show::Busy | Show::Hidden => {
@@ -328,45 +312,15 @@ fn paint(show: Show, levels: &[f32], time: f32, opacity: f32, scale: u32) -> Pix
                 let size = 5.0 + wave * 2.5;
                 let x = w / 2.0 + (i as f32 - 1.0) * 14.0;
                 let c = [1.0, 1.0, 1.0, 0.35 + 0.6 * wave];
-                fill(&mut pix, x - size / 2.0, (h - size) / 2.0, size, size, c);
+                pill(x - size / 2.0, (h - size) / 2.0, size, size, None, c);
             }
         }
-        Show::Error => fill(
-            &mut pix,
-            w / 2.0 - 22.0,
-            h / 2.0 - 1.5,
-            44.0,
-            3.0,
-            [1.0, 0.36, 0.36, 1.0],
-        ),
+        Show::Error => {
+            let red = [1.0, 0.36, 0.36, 1.0];
+            pill(w / 2.0 - 22.0, h / 2.0 - 1.5, 44.0, 3.0, None, red);
+        }
     }
     pix
-}
-
-/// A rectangle with fully rounded ends.
-fn pill(x: f32, y: f32, w: f32, h: f32) -> Option<tiny_skia::Path> {
-    let r = w.min(h) / 2.0;
-    let k = r * 0.5523;
-    let (right, bottom) = (x + w, y + h);
-    let mut p = PathBuilder::new();
-    p.move_to(x + r, y);
-    p.line_to(right - r, y);
-    p.cubic_to(right - r + k, y, right, y + r - k, right, y + r);
-    p.line_to(right, bottom - r);
-    p.cubic_to(
-        right,
-        bottom - r + k,
-        right - r + k,
-        bottom,
-        right - r,
-        bottom,
-    );
-    p.line_to(x + r, bottom);
-    p.cubic_to(x + r - k, bottom, x, bottom - r + k, x, bottom - r);
-    p.line_to(x, y + r);
-    p.cubic_to(x, y + r - k, x + r - k, y, x + r, y);
-    p.close();
-    p.finish()
 }
 
 impl CompositorHandler for App {
