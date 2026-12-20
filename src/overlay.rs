@@ -6,8 +6,9 @@ use crate::x11;
 use anyhow::{Context, Result, anyhow};
 use smithay_client_toolkit::compositor::{CompositorHandler, CompositorState, Region};
 use smithay_client_toolkit::output::{OutputHandler, OutputState};
-use smithay_client_toolkit::reexports::calloop::EventLoop;
 use smithay_client_toolkit::reexports::calloop::channel::{self, Event, Sender};
+use smithay_client_toolkit::reexports::calloop::timer::{TimeoutAction, Timer};
+use smithay_client_toolkit::reexports::calloop::{EventLoop, LoopHandle};
 use smithay_client_toolkit::reexports::calloop_wayland_source::WaylandSource;
 use smithay_client_toolkit::reexports::client::globals::registry_queue_init;
 use smithay_client_toolkit::reexports::client::protocol::{
@@ -30,6 +31,13 @@ pub const WIDTH: u32 = 176;
 pub const HEIGHT: u32 = 44;
 const BARS: usize = 25;
 const FADE: f32 = 0.12;
+/// The wave moves on by one bar this often.
+const SHIFT: Duration = Duration::from_millis(45);
+/// How often a fade is drawn, and the dots while working.
+const FADING: Duration = Duration::from_millis(16);
+const DOTS: Duration = Duration::from_millis(33);
+/// How long an error stays.
+const ERROR: Duration = Duration::from_millis(900);
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Show {
@@ -99,6 +107,16 @@ pub struct Pill {
     last_shift: Instant,
     opacity: f32,
     last_frame: Instant,
+    /// The scale of the picture on screen, 0 if it is out of date.
+    drawn: u32,
+}
+
+pub enum Frame {
+    /// It has faded out.
+    Gone,
+    /// The one on screen is still right.
+    Same,
+    New(Picture),
 }
 
 impl Pill {
@@ -112,6 +130,7 @@ impl Pill {
             last_shift: now,
             opacity: 0.0,
             last_frame: now,
+            drawn: 0,
         }
     }
 
@@ -121,6 +140,7 @@ impl Pill {
         }
         self.show = show;
         self.since = Instant::now();
+        self.drawn = 0;
     }
 
     pub fn hidden(&self) -> bool {
@@ -131,37 +151,65 @@ impl Pill {
     pub fn open(&mut self) {
         self.opacity = 0.0;
         self.last_frame = Instant::now();
+        self.drawn = 0;
     }
 
-    /// `None` when it has faded out.
-    pub fn frame(&mut self, scale: u32) -> Option<Picture> {
+    /// A new picture only when it differs from the last one.
+    pub fn frame(&mut self, scale: u32) -> Frame {
         let now = Instant::now();
-        let dt = (now - self.last_frame).as_secs_f32().min(0.1);
+        let step = (now - self.last_frame).as_secs_f32().min(0.1) / FADE;
         self.last_frame = now;
-        if self.show == Show::Error && self.since.elapsed() > Duration::from_millis(900) {
-            self.show = Show::Hidden;
+        if self.show == Show::Error && self.since.elapsed() > ERROR {
+            self.set(Show::Hidden);
         }
         let visible = !self.hidden();
-        self.opacity = (self.opacity + if visible { dt } else { -dt } / FADE).clamp(0.0, 1.0);
-        if !visible && self.opacity == 0.0 {
-            return None;
+        let opacity = self.opacity + if visible { step } else { -step };
+        let opacity = opacity.clamp(0.0, 1.0);
+        let mut changed = opacity != self.opacity || self.drawn != scale;
+        self.opacity = opacity;
+        if !visible && opacity == 0.0 {
+            return Frame::Gone;
         }
-        if now - self.last_shift > Duration::from_millis(45) {
+        let wave = matches!(self.show, Show::Recording | Show::Locked);
+        if wave && now - self.last_shift >= SHIFT {
+            let before = self.levels;
             self.last_shift = now;
             self.levels.rotate_left(1);
             self.levels[BARS - 1] = self.level.get();
+            changed |= self.levels != before;
         }
-        Some(paint(
-            self.show,
-            &self.levels,
-            self.since.elapsed().as_secs_f32(),
-            self.opacity,
-            scale,
-        ))
+        // The dots never stand still.
+        changed |= matches!(self.show, Show::Busy | Show::Hidden);
+        if !changed {
+            return Frame::Same;
+        }
+        self.drawn = scale;
+        let time = self.since.elapsed().as_secs_f32();
+        Frame::New(paint(self.show, &self.levels, time, opacity, scale))
+    }
+
+    /// How long the picture stays as it is.
+    pub fn wait(&self) -> Duration {
+        let fading = if self.hidden() {
+            self.opacity > 0.0
+        } else {
+            self.opacity < 1.0
+        };
+        match self.show {
+            _ if fading => FADING,
+            Show::Recording | Show::Locked => {
+                (self.last_shift + SHIFT).saturating_duration_since(Instant::now())
+            }
+            Show::Error => (self.since + ERROR).saturating_duration_since(Instant::now()),
+            Show::Busy | Show::Hidden => DOTS,
+        }
     }
 }
 
 struct App {
+    handle: LoopHandle<'static, App>,
+    /// Whether the timer that draws is running.
+    ticking: bool,
     registry: RegistryState,
     outputs: OutputState,
     compositor: CompositorState,
@@ -180,7 +228,11 @@ fn run(rx: channel::Channel<Show>, pill: Pill) -> Result<()> {
     let (globals, queue) = registry_queue_init(&conn)?;
     let qh: QueueHandle<App> = queue.handle();
     let shm = Shm::bind(&globals, &qh)?;
+    let mut events: EventLoop<App> = EventLoop::try_new()?;
+    let handle = events.handle();
     let mut app = App {
+        handle: handle.clone(),
+        ticking: false,
         registry: RegistryState::new(&globals),
         outputs: OutputState::new(&globals, &qh),
         compositor: CompositorState::bind(&globals, &qh)?,
@@ -193,8 +245,6 @@ fn run(rx: channel::Channel<Show>, pill: Pill) -> Result<()> {
         scale: 1,
         pill,
     };
-    let mut events: EventLoop<App> = EventLoop::try_new()?;
-    let handle = events.handle();
     WaylandSource::new(conn, queue)
         .insert(handle.clone())
         .map_err(|e| anyhow!("{e}"))?;
@@ -241,29 +291,46 @@ impl App {
         self.surface = Some(layer);
     }
 
-    fn draw(&mut self) {
+    /// Draw what changed since the last time, and say when to look again.
+    fn draw(&mut self) -> TimeoutAction {
         let scale = self.scale.max(1) as u32;
-        let Some(picture) = self.pill.frame(scale) else {
-            self.surface = None;
-            return;
+        let picture = match self.pill.frame(scale) {
+            Frame::Gone => {
+                self.surface = None;
+                self.ticking = false;
+                return TimeoutAction::Drop;
+            }
+            Frame::Same => None,
+            Frame::New(picture) => Some(picture),
         };
-        let Some(layer) = &self.surface else { return };
-        let (w, h) = (WIDTH * scale, HEIGHT * scale);
-        let Ok((buffer, canvas)) =
-            self.pool
-                .create_buffer(w as i32, h as i32, w as i32 * 4, wl_shm::Format::Argb8888)
-        else {
-            return;
-        };
-        for (to, from) in canvas.chunks_exact_mut(4).zip(picture.data.chunks_exact(4)) {
-            to.copy_from_slice(&[from[2], from[1], from[0], from[3]]);
+        if let (Some(picture), Some(layer), true) = (picture, &self.surface, self.configured) {
+            let (w, h) = (WIDTH * scale, HEIGHT * scale);
+            let format = wl_shm::Format::Argb8888;
+            if let Ok((buffer, canvas)) =
+                self.pool
+                    .create_buffer(w as i32, h as i32, w as i32 * 4, format)
+            {
+                for (to, from) in canvas.chunks_exact_mut(4).zip(picture.data.chunks_exact(4)) {
+                    to.copy_from_slice(&[from[2], from[1], from[0], from[3]]);
+                }
+                let surface = layer.wl_surface();
+                surface.set_buffer_scale(scale as i32);
+                surface.damage_buffer(0, 0, w as i32, h as i32);
+                if buffer.attach_to(surface).is_ok() {
+                    layer.commit();
+                }
+            }
         }
-        let surface = layer.wl_surface();
-        surface.set_buffer_scale(scale as i32);
-        surface.damage_buffer(0, 0, w as i32, h as i32);
-        surface.frame(&self.qh, surface.clone());
-        if buffer.attach_to(surface).is_ok() {
-            layer.commit();
+        TimeoutAction::ToDuration(self.pill.wait())
+    }
+
+    /// Start drawing, once the desktop has placed the surface.
+    fn start(&mut self) {
+        if !self.ticking {
+            let timer = self
+                .handle
+                .insert_source(Timer::immediate(), |_, _, app| app.draw());
+            self.ticking = timer.is_ok();
         }
     }
 }
@@ -339,16 +406,7 @@ impl CompositorHandler for App {
         _: Transform,
     ) {
     }
-    fn frame(&mut self, _: &Connection, _: &QueueHandle<Self>, surface: &WlSurface, _: u32) {
-        // Ignore callbacks from a surface that has since been replaced.
-        if self
-            .surface
-            .as_ref()
-            .is_some_and(|l| l.wl_surface() == surface)
-        {
-            self.draw();
-        }
-    }
+    fn frame(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &WlSurface, _: u32) {}
     fn surface_enter(
         &mut self,
         _: &Connection,
@@ -381,7 +439,7 @@ impl LayerShellHandler for App {
     ) {
         if !self.configured {
             self.configured = true;
-            self.draw();
+            self.start();
         }
     }
 }

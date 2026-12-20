@@ -1,6 +1,6 @@
 //! The window of the overlay on X11.
 
-use crate::overlay::{HEIGHT, Pill, Show, WIDTH};
+use crate::overlay::{Frame, HEIGHT, Pill, Show, WIDTH};
 use anyhow::{Context, Result, ensure};
 use smithay_client_toolkit::reexports::calloop::channel::Channel;
 use std::time::Duration;
@@ -15,7 +15,8 @@ use x11rb::protocol::xproto::{
 use x11rb::rust_connection::RustConnection;
 use x11rb::wrapper::ConnectionExt as _;
 
-const FRAME: Duration = Duration::from_millis(25);
+/// News from the app is looked for at least this often.
+const NEWS: Duration = Duration::from_millis(25);
 
 pub fn run(rx: Channel<Show>, mut pill: Pill) -> Result<()> {
     let (conn, screen) = x11rb::connect(None).context("no X11 display")?;
@@ -41,16 +42,17 @@ pub fn run(rx: Channel<Show>, mut pill: Pill) -> Result<()> {
         }
         while conn.poll_for_event()?.is_some() {}
         match (pill.frame(scale), &surface) {
-            (Some(picture), Some(surface)) => surface.draw(&conn, &picture.data)?,
-            _ => {
+            (Frame::New(picture), Some(surface)) => surface.draw(&conn, &picture.data)?,
+            (Frame::Gone, _) => {
                 if let Some(surface) = surface.take() {
                     conn.destroy_window(surface.window)?;
                     conn.free_gc(surface.gc)?;
                     conn.flush()?;
                 }
             }
+            _ => {}
         }
-        std::thread::sleep(FRAME);
+        std::thread::sleep(pill.wait().min(NEWS));
     }
 }
 
