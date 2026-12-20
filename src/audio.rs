@@ -1,6 +1,6 @@
 //! Microphone capture at 16 kHz mono (the sound server resamples) and short cue sounds.
 
-use anyhow::{Context, Result, anyhow};
+use anyhow::{Context, Result, anyhow, bail};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{BufferSize, HostId, StreamConfig};
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -163,25 +163,66 @@ fn play_blocking(cue: Cue) -> Result<()> {
 
 /// Read a WAV file as 16 kHz mono, for `localwhisper transcribe`.
 pub fn read_wav(path: &std::path::Path) -> Result<Vec<f32>> {
-    let mut wav =
-        hound::WavReader::open(path).with_context(|| format!("opening {}", path.display()))?;
-    let spec = wav.spec();
-    let raw: Vec<f32> = match spec.sample_format {
-        hound::SampleFormat::Float => wav.samples::<f32>().collect::<Result<_, _>>()?,
-        hound::SampleFormat::Int => {
-            let scale = (1i64 << (spec.bits_per_sample - 1)) as f32;
-            wav.samples::<i32>()
-                .map(|s| s.map(|s| s as f32 / scale))
-                .collect::<Result<_, _>>()?
+    let file = std::fs::read(path).with_context(|| format!("opening {}", path.display()))?;
+    let wave = file
+        .get(12..)
+        .filter(|_| &file[..4] == b"RIFF" && &file[8..12] == b"WAVE");
+    let mut rest = wave.with_context(|| format!("{} is not a WAV file", path.display()))?;
+    let (mut format, mut samples) = (&[][..], None);
+    while rest.len() >= 8 {
+        let size = u32::from_le_bytes(rest[4..8].try_into()?) as usize;
+        // A recording that was cut off still has its samples.
+        let body = rest.get(8..8 + size).unwrap_or(&rest[8..]);
+        match &rest[..4] {
+            b"fmt " => format = body,
+            b"data" => samples = Some(body),
+            _ => {}
         }
+        rest = rest.get(8 + size + size % 2..).unwrap_or_default();
+    }
+    let (Some(samples), true) = (samples, format.len() >= 16) else {
+        bail!("{} is damaged", path.display());
     };
-    if spec.sample_rate != RATE {
-        anyhow::bail!(
-            "expected a 16 kHz WAV, got {} Hz. Convert it with: ffmpeg -i INPUT -ar 16000 -ac 1 out.wav",
-            spec.sample_rate
+    let number = |at: usize, bytes: usize| {
+        format[at..at + bytes]
+            .iter()
+            .rev()
+            .fold(0, |n, &b| n << 8 | u32::from(b))
+    };
+    let (mut kind, channels, rate, bits) =
+        (number(0, 2), number(2, 2), number(4, 4), number(14, 2));
+    if kind == 0xfffe && format.len() >= 26 {
+        kind = number(24, 2);
+    }
+    if rate != RATE {
+        bail!(
+            "expected a 16 kHz WAV, got {rate} Hz. Convert it with: ffmpeg -i INPUT -ar 16000 -ac 1 out.wav"
         );
     }
-    let ch = spec.channels.max(1) as usize;
+    let raw: Vec<f32> = match (kind, bits) {
+        (3, 32) => samples
+            .as_chunks()
+            .0
+            .iter()
+            .map(|b| f32::from_le_bytes(*b))
+            .collect(),
+        (1, 8) => samples
+            .iter()
+            .map(|&b| (f32::from(b) - 128.0) / 128.0)
+            .collect(),
+        (1, 16 | 24 | 32) => {
+            let width = bits as usize / 8;
+            let whole = samples.chunks_exact(width).map(|b| {
+                // Into the top bytes, so every width has the same scale.
+                let mut value = [0; 4];
+                value[4 - width..].copy_from_slice(b);
+                i32::from_le_bytes(value) as f32 / 2_147_483_648.0
+            });
+            whole.collect()
+        }
+        _ => bail!("only plain WAV files are supported, not format {kind} with {bits}-bit samples"),
+    };
+    let ch = channels.max(1) as usize;
     Ok(raw
         .chunks(ch)
         .map(|f| f.iter().sum::<f32>() / ch as f32)
