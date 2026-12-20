@@ -1,4 +1,4 @@
-//! LocalWhisper: the GPU programs, compressed from 44 MB to about 6 MB.
+//! LocalWhisper: the GPU programs, compressed from 44 MB to 5 MB.
 
 use std::collections::HashMap;
 use std::ffi::{c_char, c_void, CStr};
@@ -16,15 +16,25 @@ struct Shaders {
 static UNPACKED: Mutex<Option<Shaders>> = Mutex::new(None);
 
 fn unpack() -> Option<Shaders> {
-    let data = zstd::bulk::Decompressor::new()
+    let mut data = zstd::bulk::Decompressor::new()
         .and_then(|mut d| {
             d.window_log_max(27)?;
             let size = u32::from_le_bytes(PACKED[..4].try_into().unwrap());
             d.decompress(&PACKED[4..], size as usize)
         })
         .ok()?;
-    // A line with name and size per shader, an empty line, then the shaders in that order.
+    // A line with name and size per shader, an empty line, then the shaders in that order: first
+    // byte of every 4-byte word, then every second byte, and so on. See build.rs.
     let start = data.windows(2).position(|w| w == b"\n\n")? + 2;
+    let quarter = (data.len() - start) / 4;
+    let shuffled = data.split_off(start);
+    data.resize(start + quarter * 4, 0);
+    for (i, word) in data[start..].chunks_exact_mut(4).enumerate() {
+        for (b, byte) in word.iter_mut().enumerate() {
+            *byte = shuffled[b * quarter + i];
+        }
+    }
+    drop(shuffled);
     let mut places = HashMap::new();
     let mut at = start;
     for line in std::str::from_utf8(&data[..start]).ok()?.lines() {
@@ -65,7 +75,7 @@ pub unsafe extern "C" fn localwhisper_shader(
     }
 }
 
-/// Give the memory back. The next use unpacks them again, which takes about 50 ms.
+/// Give the memory back. The next use unpacks them again, which takes about 70 ms.
 pub fn free() {
     *UNPACKED.lock().unwrap() = None;
 }

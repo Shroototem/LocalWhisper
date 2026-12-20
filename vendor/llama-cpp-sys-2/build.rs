@@ -183,7 +183,10 @@ fn pack(dir: &Path) -> Vec<u8> {
         data.extend(bytes);
     }
     let mut all = (index + "\n").into_bytes();
-    all.extend(data);
+    // The programs are made of 4-byte words. The first bytes of all of them, then all second bytes
+    // and so on, compress to 12% less: 5.0 MB instead of 5.7 MB. src/shaders.rs undoes it.
+    assert!(data.len() % 4 == 0, "a shader is not made of whole words");
+    all.extend((0..4).flat_map(|i| data.iter().skip(i).step_by(4)));
     let mut packer = zstd::bulk::Compressor::new(19).unwrap();
     packer.window_log(27).unwrap();
     packer.long_distance_matching(true).unwrap();
