@@ -207,9 +207,9 @@ fn model_command(action: Option<ModelCommand>) -> Result<()> {
         Some(ModelCommand::Add { source }) => {
             let name = source.to_str().filter(|name| hub::is_name(name));
             let model = match name.filter(|_| !source.exists()) {
-                None => models::add(&source)?,
+                None => models::add(&source, None)?,
                 Some(name) => {
-                    let mut offer = hub::look(name)?;
+                    let mut offer = hub::look(name, None)?;
                     println!("from {}", offer.repo);
                     for (i, model) in offer.files.iter().enumerate() {
                         let mark = if i == offer.best { "*" } else { " " };

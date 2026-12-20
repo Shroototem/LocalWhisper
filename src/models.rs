@@ -6,6 +6,7 @@ use anyhow::{Context, Result, anyhow, bail, ensure};
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use std::collections::BTreeMap;
 use std::fs::{self, File, OpenOptions};
 use std::io::{BufReader, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
@@ -23,6 +24,23 @@ pub enum Kind {
     Voice,
     /// Edits what was said.
     Text,
+}
+
+impl Kind {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Voice => "voice",
+            Self::Text => "text",
+        }
+    }
+
+    pub fn parse(name: &str) -> Option<Self> {
+        match name {
+            "voice" => Some(Self::Voice),
+            "text" => Some(Self::Text),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
@@ -214,15 +232,23 @@ impl Model {
             let path = paths::models().join(part);
             fs::remove_file(&path).with_context(|| format!("deleting {}", path.display()))?;
         }
+        forget_kind(&self.file)?;
         Ok(())
     }
 
-    /// `None` for the silence detector, which is not a choice.
+    /// `None` for the silence detector, which is not a choice. A model the user put in a section
+    /// keeps that section, whatever its header says.
     pub fn kind(&self) -> Option<Kind> {
+        if self.repo == VAD_REPO || self.file == VAD_FILE {
+            return None;
+        }
+        let kinds = saved_kinds();
+        if let Some(kind) = kinds.get(&self.file) {
+            return Some(*kind);
+        }
         match self.repo.as_str() {
             COHERE_REPO => Some(Kind::Voice),
             EDITOR_REPO => Some(Kind::Text),
-            VAD_REPO => None,
             _ if self.file.ends_with(".bin") => Some(Kind::Voice),
             _ => gguf::kind(BufReader::new(File::open(self.path()).ok()?)).ok()?,
         }
@@ -345,6 +371,43 @@ fn is_plain_name(file: &str) -> bool {
     is_safe(file) && (file.ends_with(".bin") || file.ends_with(".gguf"))
 }
 
+/// The sections the user put their own models in, kept across settings changes and restarts.
+fn kinds_path() -> PathBuf {
+    paths::models().join("kinds.json")
+}
+
+fn saved_kinds() -> BTreeMap<String, Kind> {
+    fs::read(kinds_path())
+        .ok()
+        .and_then(|b| serde_json::from_slice(&b).ok())
+        .unwrap_or_default()
+}
+
+pub fn set_kind(file: &str, kind: Kind) -> Result<()> {
+    let mut kinds = saved_kinds();
+    if kinds.get(file) == Some(&kind) {
+        return Ok(());
+    }
+    kinds.insert(file.into(), kind);
+    let data = serde_json::to_vec_pretty(&kinds)?;
+    place("kinds.json", |part| {
+        fs::write(part, data)?;
+        Ok(())
+    })
+}
+
+pub fn forget_kind(file: &str) -> Result<()> {
+    let mut kinds = saved_kinds();
+    if kinds.remove(file).is_some() {
+        let data = serde_json::to_vec_pretty(&kinds)?;
+        place("kinds.json", |part| {
+            fs::write(part, data)?;
+            Ok(())
+        })?;
+    }
+    Ok(())
+}
+
 /// Every model to choose from: the known ones, plus whatever the user put in the folder.
 pub fn choices() -> Vec<Model> {
     let mut list = catalog();
@@ -371,14 +434,27 @@ pub fn choices() -> Vec<Model> {
 
 pub fn find(file: &str) -> Result<Model> {
     let mut known = choices().into_iter().chain(catalog());
-    known
-        .find(|m| m.file == file)
-        .ok_or_else(|| anyhow!("unknown model \"{file}\". See `localwhisper models`"))
+    if let Some(model) = known.find(|m| m.file == file) {
+        return Ok(model);
+    }
+    // A file in the folder can still be tried even if its header was not recognized.
+    if is_plain_name(file) && parts(file)[0] == file && paths::models().join(file).is_file() {
+        return Ok(Model {
+            repo: String::new(),
+            file: file.into(),
+            size: size(file),
+            sha256: String::new(),
+            parts: Vec::new(),
+        });
+    }
+    Err(anyhow!(
+        "unknown model \"{file}\". See `localwhisper models`"
+    ))
 }
 
 /// Copy a model of the user's own into the folder, so that it stays portable. Safetensors models
-/// become a GGUF file on the way.
-pub fn add(source: &Path) -> Result<Model> {
+/// become a GGUF file on the way. `kind` is the section the user added it to, if known.
+pub fn add(source: &Path, kind: Option<Kind>) -> Result<Model> {
     let file = source.file_name().and_then(|name| name.to_str());
     let file = file.context("no file name")?;
     // Any part of a model will do, but the first one has the description.
@@ -394,12 +470,7 @@ pub fn add(source: &Path) -> Result<Model> {
         .with_context(|| format!("reading {}", first.display()))?;
     let (convert, extension) = match &start {
         [b'l', b'm', b'g', b'g', ..] => (false, "bin"),
-        [b'G', b'G', b'U', b'F', ..] => {
-            if gguf::kind(BufReader::new(File::open(first)?))?.is_none() {
-                bail!("this GGUF file is not a model for speech recognition or text");
-            }
-            (false, "gguf")
-        }
+        [b'G', b'G', b'U', b'F', ..] => (false, "gguf"),
         [.., b'{'] => (true, "gguf"),
         _ => bail!("this is not a GGUF, safetensors or whisper.cpp (.bin) model"),
     };
@@ -417,26 +488,31 @@ pub fn add(source: &Path) -> Result<Model> {
         count if count > 1 && !convert => numbered(plain, count, ".gguf"),
         _ => vec![format!("{plain}.{extension}")],
     };
-    if convert {
+    let model = if convert {
         let free = !paths::models().join(&targets[0]).exists();
         ensure!(free, "there already is a model named {}", targets[0]);
-        return converted(first, &targets[0], &name);
-    }
-    // The first one last, because it is the one that counts.
-    for (source, file) in sources.iter().zip(&targets).rev() {
-        let target = paths::models().join(file);
-        if !target.exists() {
-            place(file, |part| {
-                fs::copy(source, part).context("copying the model")?;
-                Ok(())
-            })?;
-        } else if target.canonicalize()? != source.canonicalize()?
-            && fs::metadata(&target)?.len() != fs::metadata(source)?.len()
-        {
-            bail!("there already is a model named {file}; rename or delete one of them first");
+        converted(first, &targets[0], &name)?
+    } else {
+        // The first one last, because it is the one that counts.
+        for (source, file) in sources.iter().zip(&targets).rev() {
+            let target = paths::models().join(file);
+            if !target.exists() {
+                place(file, |part| {
+                    fs::copy(source, part).context("copying the model")?;
+                    Ok(())
+                })?;
+            } else if target.canonicalize()? != source.canonicalize()?
+                && fs::metadata(&target)?.len() != fs::metadata(source)?.len()
+            {
+                bail!("there already is a model named {file}; rename or delete one of them first");
+            }
         }
+        find(&targets[0])?
+    };
+    if let Some(kind) = kind {
+        set_kind(&model.file, kind)?;
     }
-    find(&targets[0])
+    Ok(model)
 }
 
 /// Let `write` make a file in the models folder. It only gets its name when it is complete.
@@ -574,6 +650,15 @@ pub fn check_updates() -> Result<Updates> {
     }
     fs::write(catalog_path(), serde_json::to_vec_pretty(&current)?)?;
     Ok(updates)
+}
+
+#[cfg(test)]
+#[test]
+fn kinds_round_trip() {
+    for kind in [Kind::Voice, Kind::Text] {
+        assert_eq!(Kind::parse(kind.name()), Some(kind));
+    }
+    assert_eq!(Kind::parse("something else"), None);
 }
 
 #[cfg(test)]

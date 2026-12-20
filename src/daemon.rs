@@ -21,6 +21,11 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::time::{Duration, Instant};
 
+struct Pending {
+    model: Model,
+    kind: Option<Kind>,
+}
+
 enum Event {
     Key(Key),
     Tray(Action),
@@ -28,7 +33,7 @@ enum Event {
     Command(String, Sender<String>),
     Worker(Report),
     Progress(u8),
-    Downloaded(Model, Result<()>),
+    Downloaded(Pending, Result<()>),
     Checked(Result<Updates>),
     /// A model of the user's own was copied into the folder.
     Added(Result<Model>),
@@ -108,10 +113,12 @@ struct Daemon {
     recording: Option<Recording>,
     jobs: usize,
     last_text: Option<String>,
-    queue: VecDeque<Model>,
+    queue: VecDeque<Pending>,
     download: Option<Download>,
-    /// Model being switched to, which may have to be downloaded first.
+    /// Voice model being switched to, which may have to be downloaded first.
     wanted: Option<String>,
+    /// Text model being switched to, which may have to be downloaded first.
+    wanted_text: Option<String>,
     checking: bool,
     updates: Vec<Model>,
     message: String,
@@ -180,6 +187,7 @@ pub fn run(cfg: Config) -> Result<()> {
         queue: VecDeque::new(),
         download: None,
         wanted: None,
+        wanted_text: None,
         checking: false,
         updates: Vec::new(),
         message: String::new(),
@@ -262,7 +270,7 @@ impl Daemon {
                         d.percent = percent;
                     }
                 }
-                Event::Downloaded(model, result) => self.downloaded(model, result),
+                Event::Downloaded(pending, result) => self.downloaded(pending, result),
                 Event::Checked(result) => self.checked(result),
                 Event::Added(result) => self.added(result),
             }
@@ -440,6 +448,24 @@ impl Daemon {
                 self.message = format!("That model did not load: {e:#}");
                 notify("Could not switch the voice model", &format!("{e:#}"));
             }
+            Report::TextModel(Ok(file)) => {
+                if self.wanted_text.as_deref() == Some(&file) {
+                    self.wanted_text = None;
+                }
+                if let Err(e) = config::save("text.model", file.as_str()) {
+                    eprintln!("saving the text model choice: {e:#}");
+                }
+                let label = models::find(&file)
+                    .map(|m| m.label())
+                    .unwrap_or(file.clone());
+                self.cfg.text.model = file;
+                self.message = format!("Now using {label} for AI editing.");
+            }
+            Report::TextModel(Err(e)) => {
+                self.wanted_text = None;
+                self.message = format!("That text model did not load: {e:#}");
+                notify("Could not switch the text model", &format!("{e:#}"));
+            }
             Report::NoEditor(e) => {
                 self.message = format!("That model did not load: {e:#}");
                 notify(
@@ -492,6 +518,9 @@ impl Daemon {
         if setting == "model.file" {
             return self.use_model(value.as_str().context("not a file name")?);
         }
+        if setting == "text.model" {
+            return self.use_text_model(value.as_str().context("not a file name")?);
+        }
         let (text, cfg) = config::changed(setting, value)?;
         self.apply(cfg)?;
         config::write(&text)
@@ -501,9 +530,7 @@ impl Daemon {
     fn apply(&mut self, mut new: Config) -> Result<()> {
         insert::check(&new.insert)?;
         stt::check_language(&new.model.language)?;
-        if models::find(&new.text.model)?.kind() != Some(Kind::Text) {
-            bail!("{} is not a text model", new.text.model);
-        }
+        models::find(&new.text.model)?;
         if new.hotkey.key != self.cfg.hotkey.key {
             self.rebind(&new.hotkey.key)?;
         } else if self.hotkeys.is_none() {
@@ -513,12 +540,16 @@ impl Daemon {
             }
         }
         self.overlay.enable(new.overlay.enabled);
-        let file = std::mem::replace(&mut new.model.file, self.cfg.model.file.clone());
+        let voice_file = std::mem::replace(&mut new.model.file, self.cfg.model.file.clone());
+        let text_file = std::mem::replace(&mut new.text.model, self.cfg.text.model.clone());
         self.cfg = new;
         self.worker.send(Job::Configure(Box::new(self.cfg.clone())));
         self.fetch_missing();
-        if file != self.cfg.model.file {
-            self.use_model(&file)?;
+        if voice_file != self.cfg.model.file {
+            self.use_model(&voice_file)?;
+        }
+        if text_file != self.cfg.text.model {
+            self.use_text_model(&text_file)?;
         }
         Ok(())
     }
@@ -547,7 +578,7 @@ impl Daemon {
             ("model", file) => {
                 let model = models::find(file)?;
                 let have = model.installed();
-                self.choose(&model)?;
+                self.choose(&model, None)?;
                 if !have {
                     return Ok(format!(
                         "downloading {}, then switching to it",
@@ -555,28 +586,35 @@ impl Daemon {
                     ));
                 }
             }
-            ("add-model", path) => {
+            ("add-model", rest) => {
+                let (kind, path) = split_kind(rest);
                 let (tx, path) = (self.tx.clone(), PathBuf::from(path));
                 self.message = "Adding the model...".into();
-                std::thread::spawn(move || tx.send(Event::Added(models::add(&path))));
+                std::thread::spawn(move || tx.send(Event::Added(models::add(&path, kind))));
             }
-            ("download", model) => {
-                let model: Model = serde_json::from_str(model)?;
+            ("download", rest) => {
+                let (kind, json) = split_kind(rest);
+                let model: Model = serde_json::from_str(json)?;
                 if model.installed() {
-                    self.choose(&models::find(&model.file)?)?;
+                    self.choose(&models::find(&model.file)?, kind)?;
                 } else {
                     let answer = format!("downloading {}, then switching to it", model.label());
-                    self.enqueue(model);
+                    self.enqueue(model, kind);
                     return Ok(answer);
                 }
             }
             ("delete-model", file) => {
                 let in_use = [&self.cfg.model.file, &self.cfg.text.model];
-                if in_use.iter().any(|f| *f == file) || self.wanted.as_deref() == Some(file) {
+                if in_use.iter().any(|f| *f == file)
+                    || self.wanted.as_deref() == Some(file)
+                    || self.wanted_text.as_deref() == Some(file)
+                {
                     bail!("{file} is in use; pick another model first");
                 }
                 let model = models::find(file)?;
-                model.kind().context("the app needs that file")?;
+                if model.file == VAD_FILE {
+                    bail!("the app needs that file");
+                }
                 model.delete()?;
             }
             ("settings", _) => self.open_settings(None)?,
@@ -607,12 +645,13 @@ impl Daemon {
             ("install-updates", _) => {
                 self.message.clear();
                 for model in std::mem::take(&mut self.updates) {
-                    self.enqueue(model);
+                    self.enqueue(model, None);
                 }
             }
             ("cancel-download", _) => {
                 self.queue.clear();
                 self.wanted = None;
+                self.wanted_text = None;
                 if let Some(d) = &self.download {
                     d.cancel.store(true, Ordering::Relaxed);
                 }
@@ -653,23 +692,30 @@ impl Daemon {
         }
         for file in files {
             match models::find(&file) {
-                Ok(model) if !model.installed() => self.enqueue(model),
+                Ok(model) if !model.installed() => self.enqueue(model, None),
                 Ok(_) => {}
                 Err(e) => notify("Check config.toml", &format!("{e:#}")),
             }
         }
     }
 
-    fn choose(&mut self, model: &Model) -> Result<()> {
-        match model.kind() {
-            Some(Kind::Text) => self.set("text.model", &serde_json::to_string(&model.file)?),
+    fn choose(&mut self, model: &Model, kind: Option<Kind>) -> Result<()> {
+        if let Some(kind) = kind {
+            models::set_kind(&model.file, kind)?;
+        }
+        match kind.or_else(|| model.kind()) {
+            Some(Kind::Text) => self.use_text_model(&model.file),
             _ => self.use_model(&model.file),
         }
     }
 
     fn added(&mut self, result: Result<Model>) {
+        self.activate(result, None);
+    }
+
+    fn activate(&mut self, result: Result<Model>, kind: Option<Kind>) {
         self.message.clear();
-        let chosen = result.and_then(|model| self.choose(&model));
+        let chosen = result.and_then(|model| self.choose(&model, kind));
         if let Err(e) = chosen {
             self.message = format!("{e:#}");
             notify("Could not add the model", &self.message);
@@ -678,26 +724,39 @@ impl Daemon {
 
     fn use_model(&mut self, file: &str) -> Result<()> {
         let model = models::find(file)?;
-        if model.kind() != Some(Kind::Voice) {
-            bail!("{file} is not a voice model");
-        }
         self.message.clear();
         self.wanted = Some(model.file.clone());
         if model.installed() {
             self.worker.send(Job::UseModel(model.file));
         } else {
-            self.enqueue(model);
+            self.enqueue(model, None);
         }
         Ok(())
     }
 
-    fn enqueue(&mut self, model: Model) {
+    fn use_text_model(&mut self, file: &str) -> Result<()> {
+        let model = models::find(file)?;
+        self.message.clear();
+        self.wanted_text = Some(model.file.clone());
+        if model.installed() {
+            self.worker.send(Job::UseTextModel(model.file));
+        } else {
+            self.enqueue(model, None);
+        }
+        Ok(())
+    }
+
+    fn enqueue(&mut self, model: Model, kind: Option<Kind>) {
         let running = self
             .download
             .as_ref()
             .is_some_and(|d| d.label == model.label());
-        if !running && !self.queue.contains(&model) {
-            self.queue.push_back(model);
+        if !running {
+            match self.queue.iter_mut().find(|p| p.model == model) {
+                Some(pending) if pending.kind.is_none() => pending.kind = kind,
+                Some(_) => {}
+                None => self.queue.push_back(Pending { model, kind }),
+            }
         }
         self.next_download();
     }
@@ -706,7 +765,7 @@ impl Daemon {
         if self.download.is_some() {
             return;
         }
-        let Some(model) = self.queue.pop_front() else {
+        let Some(Pending { model, kind }) = self.queue.pop_front() else {
             return;
         };
         let cancel = Arc::new(AtomicBool::new(false));
@@ -739,20 +798,28 @@ impl Daemon {
                     let _ = tx.send(Event::Progress(percent));
                 }
             });
-            let _ = tx.send(Event::Downloaded(model, result));
+            let _ = tx.send(Event::Downloaded(Pending { model, kind }, result));
         });
     }
 
-    fn downloaded(&mut self, model: Model, result: Result<()>) {
+    fn downloaded(&mut self, pending: Pending, result: Result<()>) {
+        let Pending { model, kind } = pending;
         let cancelled = self
             .download
             .take()
             .is_some_and(|d| d.cancel.load(Ordering::Relaxed));
         match result {
             // One of the user's choice, so use it.
-            Ok(()) if !model.parts.is_empty() => self.added(models::find(&model.file)),
+            Ok(()) if kind.is_some() || !model.parts.is_empty() => {
+                let file = model.file.clone();
+                let result = models::find(&file);
+                self.activate(result, kind);
+            }
             Ok(()) if self.wanted.as_deref() == Some(&model.file) => {
                 self.worker.send(Job::UseModel(model.file));
+            }
+            Ok(()) if self.wanted_text.as_deref() == Some(&model.file) => {
+                self.worker.send(Job::UseTextModel(model.file));
             }
             Ok(()) => {
                 let in_use = [VAD_FILE, &self.cfg.text.model, &self.cfg.model.file];
@@ -766,6 +833,7 @@ impl Daemon {
             Err(_) if cancelled => {}
             Err(e) => {
                 self.wanted = None;
+                self.wanted_text = None;
                 self.message = format!("The download failed: {e:#}");
                 notify("Model download failed", &format!("{e:#}"));
             }
@@ -811,6 +879,9 @@ impl Daemon {
         if let Some(file) = &self.wanted {
             config.model.file = file.clone();
         }
+        if let Some(file) = &self.wanted_text {
+            config.text.model = file.clone();
+        }
         let size: u64 = self.updates.iter().map(|m| m.size).sum();
         State {
             config,
@@ -847,6 +918,17 @@ impl Daemon {
                 tray.update(move |t| t.set(view));
             }
         }
+    }
+}
+
+/// A command that may start with the section the user picked from.
+fn split_kind(text: &str) -> (Option<Kind>, &str) {
+    match text.split_once(' ') {
+        Some((first, rest)) => match Kind::parse(first) {
+            Some(kind) => (Some(kind), rest),
+            None => (None, text),
+        },
+        None => (None, text),
     }
 }
 
@@ -929,4 +1011,18 @@ pub fn notify(title: &str, body: &str) {
     if let Err(e) = send() {
         eprintln!("notification: {e}");
     }
+}
+
+#[cfg(test)]
+#[test]
+fn commands_may_name_a_section() {
+    assert_eq!(
+        split_kind("voice /tmp/a b.gguf"),
+        (Some(Kind::Voice), "/tmp/a b.gguf")
+    );
+    assert_eq!(
+        split_kind("text {\"file\":\"x\"}"),
+        (Some(Kind::Text), "{\"file\":\"x\"}")
+    );
+    assert_eq!(split_kind("{\"file\":\"x\"}"), (None, "{\"file\":\"x\"}"));
 }

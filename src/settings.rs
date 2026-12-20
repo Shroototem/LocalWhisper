@@ -8,7 +8,7 @@ use crate::hub::{self, Offer};
 use crate::look::{self, Palette, card};
 use crate::models::Kind;
 use crate::{audio, autostart, editor, keys, pick, stt};
-use anyhow::{Result, anyhow, ensure};
+use anyhow::{Result, anyhow};
 use eframe::egui::{
     self, Button, ComboBox, DragValue, Event, Frame, Label, Margin, RichText, ScrollArea, Stroke,
     TextEdit, Ui, ViewportBuilder,
@@ -620,20 +620,15 @@ impl App {
 
     fn add_model(&self, ctx: &egui::Context, kind: Kind) {
         self.background(ctx, move || {
-            let picked = match kind {
-                Kind::Voice => pick::file(
-                    "Add a voice model",
-                    "Voice models",
-                    &["*.gguf", "*.safetensors", "*.bin"],
-                ),
-                Kind::Text => pick::file(
-                    "Add a text model",
-                    "Text models",
-                    &["*.gguf", "*.safetensors"],
-                ),
+            let title = match kind {
+                Kind::Voice => "Add a voice model",
+                Kind::Text => "Add a text model",
             };
-            match picked? {
-                Some(path) => daemon::send(&format!("add-model {}", path.display())).map(drop),
+            let formats = ["*.gguf", "*.safetensors", "*.bin"];
+            match pick::file(title, "Model files", &formats)? {
+                Some(path) => {
+                    daemon::send(&format!("add-model {} {}", kind.name(), path.display())).map(drop)
+                }
                 None => Ok(()),
             }
         });
@@ -746,18 +741,9 @@ impl App {
         let (looking, offer) = (self.looking.clone(), self.offer.clone());
         let pasted = self.pasted.clone();
         self.background(ctx, move || {
-            let found = hub::look(&pasted);
+            let found = hub::look(&pasted, Some(kind));
             looking.store(false, Ordering::SeqCst);
-            let found = found?;
-            ensure!(
-                found.kind == kind,
-                "that is a {0} model; use \"Add your own...\" next to the {0} model",
-                match found.kind {
-                    Kind::Voice => "voice",
-                    Kind::Text => "text",
-                }
-            );
-            *offer.lock().unwrap() = Some(found);
+            *offer.lock().unwrap() = Some(found?);
             Ok(())
         });
     }
@@ -768,9 +754,9 @@ impl App {
             return;
         };
         // Cancelled while it was still looking.
-        if self.pasting.is_none() {
+        let Some(kind) = self.pasting else {
             return;
-        }
+        };
         let p = self.palette;
         let mut answer = None;
         let open = self.on_top(ctx, "Pick a file", |ui| {
@@ -805,7 +791,7 @@ impl App {
                 let model = &offer.files[offer.best];
                 let model = serde_json::to_string(model).expect("plain data");
                 self.pasting = None;
-                self.tell(&format!("download {model}"));
+                self.tell(&format!("download {} {model}", kind.name()));
             }
             None if open => *self.offer.lock().unwrap() = Some(offer),
             _ => self.pasting = None,

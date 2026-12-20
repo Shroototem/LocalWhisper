@@ -25,6 +25,8 @@ pub enum Job {
     /// Handle text as if it had just been heard, to try out spoken commands.
     Simulate(String),
     UseModel(String),
+    /// Try a new text model, keeping the old one if it does not load.
+    UseTextModel(String),
     /// Files changed on disk.
     Reload,
     /// New settings. The speech model is changed with `UseModel` instead.
@@ -45,8 +47,10 @@ pub enum Outcome {
 
 pub enum Report {
     Job(Outcome),
-    /// The model that is now in use, or why switching failed.
+    /// The voice model that is now in use, or why switching failed.
     Model(Result<String>),
+    /// The text model that is now in use, or why switching failed.
+    TextModel(Result<String>),
     /// Why there is no AI editing for now.
     NoEditor(anyhow::Error),
 }
@@ -175,6 +179,7 @@ impl State {
                     self.inserter.restore_clipboard();
                 }
                 Ok(Job::UseModel(file)) => report(Report::Model(self.use_model(file))),
+                Ok(Job::UseTextModel(file)) => report(Report::TextModel(self.use_text_model(file))),
                 Ok(Job::Reload) => {
                     self.engine = None;
                     self.editor = None;
@@ -203,7 +208,10 @@ impl State {
     }
 
     fn configure(&mut self, mut cfg: Config) {
+        // Model files only change through UseModel and UseTextModel, which keep the old one when
+        // the new one fails to load.
         cfg.model.file = self.cfg.model.file.clone();
+        cfg.text.model = self.cfg.text.model.clone();
         let old = std::mem::replace(&mut self.cfg, cfg);
         if old.insert != self.cfg.insert {
             self.inserter = inserter(&self.cfg);
@@ -212,11 +220,8 @@ impl State {
             self.engine = None;
             self.editor = None;
         }
-        // The old text model stays in use while the new one is downloaded.
-        let switched = old.text.model != self.cfg.text.model
-            && models::find(&self.cfg.text.model).is_ok_and(|m| m.installed());
         let reworded = old.text.prompt != self.cfg.text.prompt;
-        if switched || reworded || !self.cfg.text.ai_editing {
+        if reworded || !self.cfg.text.ai_editing {
             self.editor = None;
         }
         self.editor_failed = false;
@@ -263,6 +268,19 @@ impl State {
         self.engine = Some(Engine::load(&cfg)?);
         self.cfg.model = cfg;
         self.warm_editor();
+        Ok(file)
+    }
+
+    /// The old text model stays in use when the new one does not load.
+    fn use_text_model(&mut self, file: String) -> Result<String> {
+        let mut text = self.cfg.text.clone();
+        text.model = file.clone();
+        if text.ai_editing {
+            let editor = Editor::load(&file, &text.prompt, self.cfg.model.use_gpu)?;
+            self.editor = Some(editor);
+        }
+        self.editor_failed = false;
+        self.cfg.text = text;
         Ok(file)
     }
 

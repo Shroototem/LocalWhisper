@@ -21,7 +21,6 @@ pub struct Offer {
     pub repo: String,
     /// The page that was asked for, if it has nothing that works.
     pub instead_of: Option<String>,
-    pub kind: Kind,
     pub files: Vec<Model>,
     pub best: usize,
 }
@@ -115,8 +114,9 @@ pub fn is_name(text: &str) -> bool {
     parse(text).is_some()
 }
 
-/// Look up what was pasted.
-pub fn look(pasted: &str) -> Result<Offer> {
+/// Look up what was pasted. With a section chosen, its files are accepted there whatever their
+/// header says.
+pub fn look(pasted: &str, wanted: Option<Kind>) -> Result<Offer> {
     let (repo, file) = parse(pasted).context(
         "that is not the name of a model on Hugging Face, such as nvidia/parakeet-tdt-0.6b-v3",
     )?;
@@ -134,15 +134,14 @@ pub fn look(pasted: &str) -> Result<Offer> {
          use \"Add your own...\""
     );
     let here = files(&repo)?;
-    if let Some(offer) = ready_made(&repo, name, &here, file.as_deref())? {
+    if let Some(offer) = ready_made(&repo, name, &here, file.as_deref(), wanted)? {
         return Ok(offer);
     }
-    if let Some((model, kind)) = convertible(&repo, name, &here)? {
+    if let Some((model, _)) = convertible(&repo, name, &here)? {
         let files = vec![model];
         return Ok(Offer {
             repo,
             instead_of: None,
-            kind,
             files,
             best: 0,
         });
@@ -150,7 +149,7 @@ pub fn look(pasted: &str) -> Result<Offer> {
     for other in versions(&repo)? {
         // One that went away or makes no sense is no reason to give up.
         if let Ok(files) = files(&other)
-            && let Ok(Some(offer)) = ready_made(&other, name, &files, None)
+            && let Ok(Some(offer)) = ready_made(&other, name, &files, None, wanted)
         {
             return Ok(Offer {
                 instead_of: Some(repo),
@@ -190,7 +189,13 @@ fn same(repo: &str, gguf: &str) -> bool {
 }
 
 /// The GGUF and whisper.cpp files of a page, if this program can use them.
-fn ready_made(repo: &str, name: &str, all: &[Part], only: Option<&str>) -> Result<Option<Offer>> {
+fn ready_made(
+    repo: &str,
+    name: &str,
+    all: &[Part],
+    only: Option<&str>,
+    wanted: Option<Kind>,
+) -> Result<Option<Offer>> {
     let mut files = Vec::new();
     for first in all {
         let file = first.name();
@@ -221,11 +226,12 @@ fn ready_made(repo: &str, name: &str, all: &[Part], only: Option<&str>) -> Resul
     let Some(best) = (0..files.len()).min_by_key(|&i| rank(&files[i])) else {
         return Ok(None);
     };
-    // All files of a page are made for the same program, so one tells enough.
-    Ok(kind(&files[best])?.map(|kind| Offer {
+    // All files of a page are made for the same program, so one tells enough. If the user picked a
+    // section, it decides instead; a loader error says more than the header does.
+    let usable = wanted.is_some() || kind(&files[best])?.is_some();
+    Ok(usable.then_some(Offer {
         repo: repo.into(),
         instead_of: None,
-        kind,
         files,
         best,
     }))
