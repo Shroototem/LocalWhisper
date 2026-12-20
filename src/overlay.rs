@@ -4,9 +4,7 @@ use crate::audio::Level;
 use crate::icon::Picture;
 use crate::x11;
 use anyhow::{Context, Result, anyhow};
-use smithay_client_toolkit::compositor::{
-    CompositorHandler, CompositorState, FrameCallbackData, Region,
-};
+use smithay_client_toolkit::compositor::{CompositorHandler, CompositorState, Region};
 use smithay_client_toolkit::output::{OutputHandler, OutputState};
 use smithay_client_toolkit::reexports::calloop::EventLoop;
 use smithay_client_toolkit::reexports::calloop::channel::{self, Event, Sender};
@@ -263,7 +261,7 @@ impl App {
         let surface = layer.wl_surface();
         surface.set_buffer_scale(scale as i32);
         surface.damage_buffer(0, 0, w as i32, h as i32);
-        surface.frame(&self.qh, FrameCallbackData(surface.clone()));
+        surface.frame(&self.qh, surface.clone());
         if buffer.attach_to(surface).is_ok() {
             layer.commit();
         }
@@ -410,5 +408,8 @@ impl ProvidesRegistryState for App {
     registry_handlers![OutputState];
 }
 
+smithay_client_toolkit::delegate_compositor!(App);
+smithay_client_toolkit::delegate_output!(App);
+smithay_client_toolkit::delegate_shm!(App);
+smithay_client_toolkit::delegate_layer!(App);
 delegate_registry!(App);
-smithay_client_toolkit::delegate_dispatch2!(App);
