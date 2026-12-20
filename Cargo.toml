@@ -9,7 +9,6 @@ license = "MIT"
 llama-cpp-sys-2 = { version = "0.1.161", default-features = false }
 llama-cpp-2 = { version = "0.1.161", default-features = false, features = ["vulkan"] }
 anyhow = "1.0.105"
-clap = { version = "4", features = ["derive"] }
 cpal = { version = "0.18", features = ["pulseaudio"] }
 evdev = "0.13.2"
 ksni = { version = "0.3.9", default-features = false, features = ["async-io", "blocking"] }
