@@ -29,6 +29,8 @@ use_gpu = true
 device = ""
 # Soft start/stop sounds.
 sounds = false
+# While you speak, other apps using the same microphone hear silence (a call, for example).
+exclusive = false
 # Safety limit for a forgotten recording.
 max_minutes = 15
 

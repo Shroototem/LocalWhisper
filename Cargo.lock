@@ -2197,6 +2197,7 @@ dependencies = [
  "llama-cpp-sys-2",
  "minijinja",
  "minijinja-contrib",
+ "pulseaudio",
  "raw-window-handle",
  "regex",
  "rustls",

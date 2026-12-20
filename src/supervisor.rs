@@ -1,7 +1,7 @@
 //! Runs the app as a child process, so that a crash (a GPU driver fault, say) frees the keyboard
 //! shortcuts and brings the app back instead of leaving a mess.
 
-use crate::{daemon, hotkey};
+use crate::{daemon, hotkey, hush};
 use anyhow::{Context, Result};
 use std::os::unix::process::CommandExt;
 use std::process::Command;
@@ -61,6 +61,7 @@ pub fn run() -> Result<i32> {
         if let Err(e) = hotkey::release_stale() {
             eprintln!("freeing the shortcuts: {e:#}");
         }
+        hush::release_stale();
         crashes.retain(|t| t.elapsed() < CRASH_WINDOW);
         crashes.push(Instant::now());
         if crashes.len() >= MAX_CRASHES {

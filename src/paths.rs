@@ -37,8 +37,17 @@ pub fn borrowed() -> PathBuf {
 }
 
 pub fn socket() -> PathBuf {
+    runtime().join("localwhisper.sock")
+}
+
+/// Other apps' recordings that are muted during a dictation, see hush.rs.
+pub fn hushed() -> PathBuf {
+    runtime().join("localwhisper-hushed.json")
+}
+
+/// Emptied at logout, like the sound server's own state.
+fn runtime() -> PathBuf {
     std::env::var_os("XDG_RUNTIME_DIR")
         .map(PathBuf::from)
         .unwrap_or_else(std::env::temp_dir)
-        .join("localwhisper.sock")
 }

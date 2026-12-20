@@ -9,6 +9,7 @@ mod gguf;
 mod history;
 mod hotkey;
 mod hub;
+mod hush;
 mod icon;
 mod insert;
 mod keys;

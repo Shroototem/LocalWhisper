@@ -41,6 +41,7 @@ pub struct Model {
 pub struct Audio {
     pub device: String,
     pub sounds: bool,
+    pub exclusive: bool,
     pub max_minutes: u64,
 }
 

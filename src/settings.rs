@@ -410,6 +410,11 @@ impl App {
                     }
                 });
             });
+            card.switch(
+                "Microphone only for LocalWhisper",
+                "While you speak, other apps using it hear silence.",
+                &mut self.draft.audio.exclusive,
+            );
             let minutes = &mut self.draft.audio.max_minutes;
             card.row("Longest recording", "In case you forget to stop.", |ui| {
                 ui.add(DragValue::new(minutes).range(1..=600).suffix(" min"));

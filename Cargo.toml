@@ -15,6 +15,8 @@ evdev = "0.13.2"
 hound = "3.5.1"
 ksni = { version = "0.3.9", default-features = false, features = ["async-io", "blocking"] }
 libc = "0.2.191"
+# The sound server, to mute other apps' microphone recordings. Already used by cpal.
+pulseaudio = "0.3.2"
 regex = "1.13.2"
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"

@@ -3,6 +3,7 @@
 use crate::audio::{self, Cue, Level, Recorder};
 use crate::config::{self, Config};
 use crate::hotkey::{Hotkeys, Key};
+use crate::hush::Hush;
 use crate::models::{self, Kind, Model, Updates, VAD_FILE};
 use crate::overlay::{Overlay, Show};
 use crate::tray::{self, Action, Tray, View};
@@ -70,6 +71,8 @@ pub struct Choice {
 
 struct Recording {
     recorder: Recorder,
+    /// Other apps hear silence from the microphone meanwhile.
+    hush: Option<Hush>,
     started: Instant,
     locked: bool,
 }
@@ -323,6 +326,7 @@ impl Daemon {
             Ok(recorder) => {
                 self.recording = Some(Recording {
                     recorder,
+                    hush: self.cfg.audio.exclusive.then(Hush::start).flatten(),
                     started,
                     locked,
                 });
@@ -349,6 +353,7 @@ impl Daemon {
         };
         self.grab_escape(false);
         let audio = r.recorder.finish();
+        drop(r.hush);
         self.cue(Cue::Stop);
         if audio.len() < audio::RATE as usize / 4 {
             self.worker.send(Job::Nothing);
