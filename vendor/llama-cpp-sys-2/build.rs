@@ -35,6 +35,8 @@ fn main() {
         "LLAMA_BUILD_APP",
         "LLAMA_BUILD_COMMON",
         "LLAMA_CURL",
+        "LLAMA_SUBPROCESS",
+        "MTMD_VIDEO",
         "BUILD_SHARED_LIBS",
         "GGML_NATIVE",
         "GGML_OPENMP",
@@ -42,6 +44,7 @@ fn main() {
         config.define(off, "OFF");
     }
     config.define("GGML_VULKAN", "ON");
+    config.define("LLAMA_BUILD_MTMD", "ON");
     // Compile the libraries side by side instead of one after the other.
     config.define("CMAKE_OPTIMIZE_DEPENDENCIES", "ON");
     if env::var_os("CMAKE_BUILD_PARALLEL_LEVEL").is_none() {
@@ -83,7 +86,10 @@ fn main() {
     for folder in ["lib", "lib64"] {
         println!("cargo:rustc-link-search={}", out.join(folder).display());
     }
-    for library in ["ggml-base", "ggml-cpu", "ggml-vulkan", "ggml", "llama"] {
+    // mtmd needs it, but llama.cpp does not install it.
+    let hash = out.join("build/vendor/hash");
+    println!("cargo:rustc-link-search={}", hash.display());
+    for library in ["ggml-base", "ggml-cpu", "ggml-vulkan", "ggml", "llama", "mtmd", "vendor-hash"] {
         println!("cargo:rustc-link-lib=static={library}");
     }
     println!("cargo:rustc-link-lib=vulkan");

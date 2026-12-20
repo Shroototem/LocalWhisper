@@ -234,8 +234,8 @@ add_subdirectory(src)
 # utils, programs, examples and tests
 #
 
-# LocalWhisper: not needed without common and mtmd.
-# add_subdirectory(vendor)
+# LocalWhisper: mtmd audio/cross-attention support.
+add_subdirectory(vendor)
 
 if (LLAMA_BUILD_COMMON)
     add_subdirectory(common)
