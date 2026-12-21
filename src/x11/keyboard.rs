@@ -76,18 +76,6 @@ impl Keyboard {
         Ok(())
     }
 
-    pub fn erase(&self, count: usize) -> Result<()> {
-        let key = self.layout.find(0xff08);
-        let key = key.first().context("this keyboard has no Backspace")?.0;
-        for _ in 0..count {
-            let _pressing = PRESSING.lock().unwrap();
-            self.send(KEY_PRESS_EVENT, key)?;
-            self.send(KEY_RELEASE_EVENT, key)?;
-            sleep(Duration::from_millis(2));
-        }
-        Ok(())
-    }
-
     fn send(&self, event: u8, key: u8) -> Result<()> {
         self.conn
             .xtest_fake_input(event, key, x11rb::CURRENT_TIME, x11rb::NONE, 0, 0, 0)?

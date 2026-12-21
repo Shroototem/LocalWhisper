@@ -2,7 +2,6 @@ use crate::paths;
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 use serde_json::Value as Json;
-use std::collections::BTreeMap;
 use toml_edit::{DocumentMut, Item, TableLike, Value, table};
 
 /// The settings file of a fresh start.
@@ -53,7 +52,6 @@ pub struct Hotkey {
 pub struct Model {
     pub file: String,
     pub language: String,
-    pub vocabulary: Vec<String>,
     pub keep_loaded: bool,
     pub unload_after_minutes: u64,
     pub use_gpu: bool,
@@ -75,10 +73,7 @@ pub struct Text {
     pub model: String,
     /// Empty for the built-in one.
     pub prompt: String,
-    pub remove_fillers: bool,
-    pub voice_commands: bool,
     pub trailing_space: bool,
-    pub replacements: BTreeMap<String, String>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
@@ -107,7 +102,14 @@ fn parse(user: &str) -> Result<Config> {
     let mut merged: DocumentMut = default().parse()?;
     let mut user: DocumentMut = user.parse()?;
     // Settings of earlier versions.
-    for (section, old) in [("model", "translate"), ("text", "replace_prompt")] {
+    for (section, old) in [
+        ("model", "translate"),
+        ("model", "vocabulary"),
+        ("text", "replace_prompt"),
+        ("text", "remove_fillers"),
+        ("text", "voice_commands"),
+        ("text", "replacements"),
+    ] {
         if let Some(section) = user.get_mut(section).and_then(Item::as_table_like_mut) {
             section.remove(old);
         }
@@ -173,25 +175,16 @@ fn with_value(text: &str, setting: &str, value: Json) -> Result<String> {
         .or_insert_with(table)
         .as_table_like_mut()
         .context("not a settings section")?;
-    if let Json::Object(entries) = value {
-        let slot = section.entry(key).or_insert_with(table);
-        let slot = slot.as_table_like_mut().context("not a list of pairs")?;
-        slot.clear();
-        for (name, value) in &entries {
-            slot.insert(name, Item::Value(toml(value)?));
+    let mut new = toml(&value)?;
+    match section.get_mut(key) {
+        Some(old) => {
+            if let Some(old) = old.as_value() {
+                *new.decor_mut() = old.decor().clone();
+            }
+            *old = Item::Value(new);
         }
-    } else {
-        let mut new = toml(&value)?;
-        match section.get_mut(key) {
-            Some(old) => {
-                if let Some(old) = old.as_value() {
-                    *new.decor_mut() = old.decor().clone();
-                }
-                *old = Item::Value(new);
-            }
-            None => {
-                section.insert(key, Item::Value(new));
-            }
+        None => {
+            section.insert(key, Item::Value(new));
         }
     }
     Ok(doc.to_string())
@@ -206,7 +199,6 @@ fn toml(value: &Json) -> Result<Value> {
             None => n.as_f64().context("not a number")?.into(),
         },
         Json::String(text) => text.as_str().into(),
-        Json::Array(items) => Value::Array(items.iter().map(toml).collect::<Result<_>>()?),
         _ => bail!("not a value a setting can have"),
     })
 }
@@ -221,24 +213,20 @@ mod tests {
             &default(),
             "",
             "[audio]\nsounds = false",
-            "[model]\nvocabulary = [\n  \"a\",\n  \"b\",\n]\n[audio]\nsounds = false",
+            "[model]\nvocabulary = [\n  \"a\",\n  \"b\",\n]\n[text.replacements]\n\"a b\" = \"c\"\n[audio]\nsounds = false",
         ] {
             let set = |text: &str, setting: &str, json: &str| {
                 with_value(text, setting, serde_json::from_str(json).unwrap()).unwrap()
             };
             let new = set(text, "model.file", "\"x.bin\"");
             let new = set(&new, "text.ai_editing", "false");
-            let new = set(&new, "model.vocabulary", r#"["Müller", "a \"b\""]"#);
+            let new = set(&new, "text.prompt", r#""Müller, \"b\"""#);
             let new = set(&new, "model.unload_after_minutes", "7");
-            let new = set(&new, "text.replacements", r#"{"old": "x"}"#);
-            let new = set(&new, "text.replacements", r#"{"my email": "me@x.org"}"#);
             let c = parse(&new).unwrap();
             assert_eq!(c.model.file, "x.bin", "{new}");
             assert!(!c.text.ai_editing, "{new}");
-            assert_eq!(c.model.vocabulary, ["Müller", "a \"b\""]);
+            assert_eq!(c.text.prompt, "Müller, \"b\"");
             assert_eq!(c.model.unload_after_minutes, 7);
-            assert_eq!(c.text.replacements.len(), 1);
-            assert_eq!(c.text.replacements["my email"], "me@x.org");
             let comments = |t: &str| t.lines().filter(|l| l.starts_with('#')).count();
             assert_eq!(comments(text), comments(&new), "{new}");
         }

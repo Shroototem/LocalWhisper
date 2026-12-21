@@ -200,9 +200,9 @@ fn run_whisper(
     p.set_print_progress(false);
     p.set_print_realtime(false);
     p.set_print_timestamps(false);
-    let prompt = prompt(&cfg.vocabulary, previous);
+    let prompt = prompt(previous);
     if !prompt.is_empty() {
-        p.set_initial_prompt(&prompt);
+        p.set_initial_prompt(prompt);
     }
     state.full(p, audio)?;
     let text = state
@@ -235,11 +235,8 @@ fn run_other(
         timestamps: TimestampKind::None,
         ..Default::default()
     };
-    if model.supports(Feature::Vocabulary) {
-        options.vocabulary = cfg.vocabulary.clone();
-    }
     if model.supports(Feature::ContextPrompt) && !previous.is_empty() {
-        options.prompt = Some(prompt(&[], previous));
+        options.prompt = Some(prompt(previous).into());
     }
     use transcribe_cpp::Error::{OutputRepetition, OutputTruncated};
     let heard = match session.run(audio, &options) {
@@ -261,24 +258,15 @@ fn run_other(
     Ok((heard.text, language))
 }
 
-/// Vocabulary hint plus the tail of what was already said, so long dictation stays consistent.
-fn prompt(vocabulary: &[String], previous: &str) -> String {
-    let mut prompt = String::new();
-    if !vocabulary.is_empty() {
-        prompt = format!("Glossary: {}.", vocabulary.join(", "));
-    }
+/// The tail of what was already said, so long dictation stays consistent.
+fn prompt(previous: &str) -> &str {
     let start = previous.char_indices().rev().nth(199).map_or(0, |(i, _)| i);
     let tail = &previous[start..];
     // Do not begin mid-word.
-    let tail = if start > 0 {
-        tail.split_once(' ').map_or("", |(_, t)| t)
-    } else {
-        tail
-    };
-    if !prompt.is_empty() && !tail.is_empty() {
-        prompt.push(' ');
+    match start {
+        0 => tail,
+        _ => tail.split_once(' ').map_or("", |(_, t)| t),
     }
-    prompt + tail
 }
 
 fn join_segments(audio: &[f32], segments: impl Iterator<Item = (usize, usize)>) -> Vec<Vec<f32>> {

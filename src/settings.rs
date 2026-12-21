@@ -98,10 +98,8 @@ struct App {
     state: State,
     /// What the widgets show. Differences from `state.config` are sent to the app.
     draft: Config,
-    vocabulary: String,
     /// The system prompt as shown, also if it is the built-in one.
     prompt: String,
-    replacements: Vec<(String, String)>,
     microphones: Arc<Mutex<Vec<String>>>,
     /// What went wrong in a background thread.
     trouble: Arc<Mutex<Option<String>>>,
@@ -146,9 +144,7 @@ impl App {
             palette,
             recording: Recording::Off,
             draft: state.config.clone(),
-            vocabulary: String::new(),
             prompt: String::new(),
-            replacements: Vec::new(),
             microphones,
             trouble: Default::default(),
             deleting: None,
@@ -170,13 +166,11 @@ impl App {
     /// Show the settings as the app has them.
     fn reset(&mut self) {
         self.draft = self.state.config.clone();
-        self.vocabulary = self.draft.model.vocabulary.join("\n");
         let text = &self.draft.text;
         self.prompt = match text.prompt.trim() {
             "" => editor::instructions(&text.model).system,
             _ => text.prompt.clone(),
         };
-        self.replacements = self.draft.text.replacements.clone().into_iter().collect();
     }
 
     fn take_news(&mut self) {
@@ -218,7 +212,6 @@ impl App {
 
     /// Apply whatever is different from what the app has.
     fn commit(&mut self) {
-        self.draft.model.vocabulary = lines(&self.vocabulary);
         let built_in = |model: &str| {
             let original = editor::instructions(model).system;
             self.prompt.trim() == original.trim() || self.prompt.trim().is_empty()
@@ -231,12 +224,6 @@ impl App {
         } else {
             self.draft.text.prompt.clone_from(&self.prompt);
         }
-        self.draft.text.replacements = self
-            .replacements
-            .iter()
-            .map(|(from, to)| (from.trim().to_string(), to.trim().to_string()))
-            .filter(|(from, _)| !from.is_empty())
-            .collect();
         if self.draft == self.state.config {
             return;
         }
@@ -897,18 +884,6 @@ impl App {
                 "Understands \"actually scratch that\". English only.",
                 &mut text.ai_editing,
             );
-            if !text.ai_editing {
-                card.switch(
-                    "Drop \"um\" and stuttered words",
-                    "Simple rules, in place of AI editing.",
-                    &mut text.remove_fillers,
-                );
-            }
-            card.switch(
-                "Voice commands",
-                "\"New line\", \"new paragraph\", \"scratch that\".",
-                &mut text.voice_commands,
-            );
         });
         card(ui, p, |card| {
             let insert = &mut self.draft.insert;
@@ -951,50 +926,6 @@ impl App {
                 "Puts back what you had copied.",
                 &mut insert.restore_clipboard,
             );
-        });
-        card(ui, p, |card| {
-            card.wide(|ui| {
-                ui.label("Names and words to spell correctly");
-                let hint = "Whisper models use this. Cohere Transcribe cannot.";
-                ui.label(RichText::new(hint).small().color(p.weak));
-                let words = TextEdit::multiline(&mut self.vocabulary)
-                    .desired_rows(3)
-                    .desired_width(f32::INFINITY)
-                    .margin(Margin::symmetric(10, 8))
-                    .hint_text("One per line");
-                ui.add(words);
-            });
-        });
-        card(ui, p, |card| {
-            card.row("Always replace", "Whole words, in any case.", |ui| {
-                if ui.button("Add").clicked() {
-                    self.replacements.push(Default::default());
-                }
-            });
-            if self.replacements.is_empty() {
-                return;
-            }
-            let mut remove = None;
-            card.wide(|ui| {
-                for (i, (from, to)) in self.replacements.iter_mut().enumerate() {
-                    ui.horizontal(|ui| {
-                        let width = (ui.available_width() - 150.0) / 2.0;
-                        for (text, hint) in [(from, "my email"), (to, "me@example.com")] {
-                            let field = TextEdit::singleline(text)
-                                .desired_width(width)
-                                .margin(Margin::symmetric(10, 6))
-                                .hint_text(hint);
-                            ui.add(field);
-                        }
-                        if ui.button("Remove").clicked() {
-                            remove = Some(i);
-                        }
-                    });
-                }
-            });
-            if let Some(i) = remove {
-                self.replacements.remove(i);
-            }
         });
     }
 }
@@ -1048,11 +979,6 @@ fn differences(old: &Config, new: &Config) -> Vec<(String, String)> {
         }
     }
     found
-}
-
-fn lines(text: &str) -> Vec<String> {
-    let lines = text.lines().map(str::trim);
-    lines.filter(|l| !l.is_empty()).map(String::from).collect()
 }
 
 fn capitalized(name: &str) -> String {

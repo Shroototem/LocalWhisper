@@ -120,21 +120,6 @@ impl Inserter {
             eprintln!("restoring the clipboard: {e:#}");
         }
     }
-
-    /// Press Backspace `count` times. Does nothing in copy-only mode.
-    pub fn erase(&mut self, count: usize) -> Result<()> {
-        if self.keys.is_none() {
-            return Ok(());
-        }
-        check_window()?;
-        let_go_of_modifiers()?;
-        let once = [(codes::BACKSPACE, true), (codes::BACKSPACE, false)];
-        for _ in 0..count {
-            hook::press(&once)?;
-            sleep(Duration::from_millis(2));
-        }
-        Ok(())
-    }
 }
 
 /// Plain copy that stays on the clipboard.

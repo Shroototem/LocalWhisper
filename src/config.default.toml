@@ -15,8 +15,6 @@ escape_cancels = true
 file = "cohere-transcribe-2.0-nano-Q4_K_M.gguf"
 # Language code such as "en", "es", "de", or "auto" to detect it every time.
 language = "en"
-# Names and jargon the model should spell correctly. Cohere Transcribe ignores this.
-vocabulary = []
 # false = load the voice and the text model for every dictation, and unload them right after it.
 keep_loaded = true
 # With keep_loaded: unload them after this many idle minutes. They reload while you speak.
@@ -37,23 +35,15 @@ max_minutes = 15
 [text]
 # Let a small local language model tidy each transcript and apply spoken corrections, such as
 # "meet at 2, actually scratch that, at 3". Nothing leaves this machine. English only.
+# false = insert exactly what the voice model heard.
 ai_editing = true
 # The text model that does it: a file in models/, see `localwhisper models`. Any GGUF chat model
 # works. If it needs its own instructions, put them in a .txt file with the same name next to it.
 model = "Qwen3.5-2B-Q4_0.gguf"
 # The system prompt: what the text model is told to do. Empty uses the built-in one.
 prompt = ""
-# Without AI editing: drop "um", "uh" and stuttered words with simple rules (English only).
-remove_fillers = true
-# Say "new line", "new paragraph" or "scratch that" as its own phrase. "Scratch that" on its own
-# within a minute deletes the text that was just inserted.
-voice_commands = true
 # Add a space after each insertion so the next one follows on cleanly.
 trailing_space = true
-
-# Exact replacements, case-insensitive, whole words.
-[text.replacements]
-# "my email" = "me@example.com"
 
 [insert]
 # "paste" puts text in the focused window. "copy" only fills the clipboard.

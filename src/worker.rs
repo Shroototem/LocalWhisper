@@ -11,9 +11,6 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-/// "Scratch that" on its own only reaches back this far.
-const UNDO_WINDOW: Duration = Duration::from_secs(60);
-
 pub enum Job {
     /// The app has started: load the models, unless they are only wanted for each dictation.
     Start,
@@ -22,7 +19,7 @@ pub enum Job {
     /// No speech after all.
     Nothing,
     Transcribe(Vec<f32>),
-    /// Handle text as if it had just been heard, to try out spoken commands.
+    /// Handle text as if it had just been heard, to try out spoken corrections.
     Simulate(String),
     UseModel(String),
     /// Try a new text model, keeping the old one if it does not load.
@@ -35,7 +32,6 @@ pub enum Job {
 
 pub enum Outcome {
     Inserted(String),
-    Undone,
     /// Nothing was said. `muted` means the microphone delivered pure silence.
     Silent {
         muted: bool,
@@ -114,8 +110,6 @@ struct State {
     /// Why, until that has been reported.
     trouble: Option<anyhow::Error>,
     inserter: Inserter,
-    /// Length of the last insertion and when it happened.
-    last: Option<(usize, Instant)>,
 }
 
 impl State {
@@ -130,7 +124,6 @@ impl State {
             editor_failed: false,
             trouble: None,
             inserter,
-            last: None,
         }
     }
 
@@ -310,9 +303,6 @@ impl State {
 
     /// Edit the text and put it in the focused window.
     fn deliver(&mut self, heard: Transcript) -> Result<Outcome> {
-        if self.cfg.text.voice_commands && heard.language == "en" && text::is_undo(&heard.text) {
-            return self.undo();
-        }
         let output = self.polish(&heard.text, &heard.language);
         if output.is_empty() {
             return Ok(Outcome::Silent { muted: false });
@@ -329,10 +319,7 @@ impl State {
         }
         self.keys.wait_released();
         match self.inserter.insert(&insertion) {
-            Ok(()) => {
-                self.last = Some((insertion.chars().count(), Instant::now()));
-                Ok(Outcome::Inserted(output))
-            }
+            Ok(()) => Ok(Outcome::Inserted(output)),
             Err(e) => {
                 self.inserter.forget_clipboard();
                 insert::copy(&output)?;
@@ -348,24 +335,13 @@ impl State {
             match editor.edit(t) {
                 Ok(edited) => Some(edited),
                 Err(e) => {
-                    eprintln!("AI editing failed, using simple rules: {e:#}");
+                    eprintln!("AI editing failed: {e:#}");
                     // Restart it next time.
                     self.editor = None;
                     None
                 }
             }
         })
-    }
-
-    fn undo(&mut self) -> Result<Outcome> {
-        match self.last.take() {
-            Some((length, at)) if at.elapsed() < UNDO_WINDOW => {
-                self.keys.wait_released();
-                self.inserter.erase(length)?;
-                Ok(Outcome::Undone)
-            }
-            _ => Ok(Outcome::Silent { muted: false }),
-        }
     }
 }
 

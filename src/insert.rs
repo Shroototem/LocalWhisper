@@ -50,13 +50,7 @@ impl Inserter {
                 let device = VirtualDevice::builder()
                     .and_then(|b| {
                         b.name("LocalWhisper virtual keyboard")
-                            .with_keys(
-                                &keys
-                                    .iter()
-                                    .copied()
-                                    .chain([KeyCode::KEY_BACKSPACE])
-                                    .collect::<AttributeSet<_>>(),
-                            )?
+                            .with_keys(&keys.iter().copied().collect::<AttributeSet<_>>())?
                             .build()
                     })
                     .context("cannot open /dev/uinput, so text can only be copied (see README)")?;
@@ -137,25 +131,6 @@ impl Inserter {
                 }
             }
         }
-    }
-}
-
-impl Inserter {
-    /// Press Backspace `count` times. Does nothing in copy-only mode.
-    pub fn erase(&mut self, count: usize) -> Result<()> {
-        let device = match &mut self.keys {
-            Keys::None => return Ok(()),
-            Keys::X11(_) => return Keyboard::open()?.erase(count),
-            Keys::Device(device, _) => device,
-        };
-        for _ in 0..count {
-            for value in [1, 0] {
-                let key = KeyCode::KEY_BACKSPACE.code();
-                device.emit(&[InputEvent::new(EventType::KEY.0, key, value)])?;
-            }
-            sleep(Duration::from_millis(2));
-        }
-        Ok(())
     }
 }
 

@@ -16,11 +16,9 @@ Nothing you say leaves this machine.
 | Tap **Meta+Space** | Hands-free recording (blue bars); tap again to finish |
 | **Esc** while recording | Throws the recording away |
 | Say "meet at 2, actually scratch that, at 3" | Inserts only the corrected text |
-| Say only "scratch that" within a minute | Deletes the text just inserted |
-| Say "new line" or "new paragraph" | Line breaks |
 
-"Scratch that" on its own works by pressing Backspace, so say it before you move the cursor or
-switch windows.
+Only the text model changes your words. With AI editing off, you get exactly what the voice model
+heard.
 
 Click the tray icon, with either button, for its menu: settings, start or finish a dictation, copy
 the last transcript, quit. The icon is blue when ready and red while it listens.
@@ -60,7 +58,7 @@ corrections. Pick either one in the settings, under Models.
 
 | Voice model | Download | Notes |
 |---|---|---|
-| Cohere Transcribe 2.0 Nano<br>`cohere-transcribe-2.0-nano-Q4_K_M` | 335 MB | Default. Knows 14 languages: English, French, German, Italian, Spanish, Portuguese, Greek, Dutch, Polish, Chinese, Japanese, Korean, Vietnamese and Arabic. Ignores the list of words to spell correctly |
+| Cohere Transcribe 2.0 Nano<br>`cohere-transcribe-2.0-nano-Q4_K_M` | 335 MB | Default. Knows 14 languages: English, French, German, Italian, Spanish, Portuguese, Greek, Dutch, Polish, Chinese, Japanese, Korean, Vietnamese and Arabic |
 
 | Text model | Download | Notes |
 |---|---|---|
@@ -112,10 +110,7 @@ downloaded, named after the model and its quantization, and used at once.
   "Reset" brings back the original.
 
 If an edit comes back broken, far too short, or as an answer instead of your words, the app drops it
-and uses simple rules instead.
-
-Names it keeps getting wrong go under "Always replace" in the settings. With a Whisper model, you can
-also list them under "Names and words to spell correctly".
+and inserts what the voice model heard.
 
 ## Commands
 

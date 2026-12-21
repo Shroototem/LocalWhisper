@@ -407,7 +407,6 @@ impl Daemon {
                         self.last_text = Some(text);
                         false
                     }
-                    Outcome::Undone => false,
                     Outcome::Silent { muted } => {
                         if muted {
                             notify(

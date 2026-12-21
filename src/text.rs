@@ -11,8 +11,8 @@ const HALLUCINATIONS: [&str; 5] = [
     "you",
 ];
 
-/// Clean a transcript. `edit` runs the language model and returns `None` when it is off or fails,
-/// in which case simple rules take over.
+/// Clean a transcript. `edit` runs the language model and returns `None` when it is off or fails.
+/// Then the words stay as they were heard.
 pub fn clean(
     raw: &str,
     language: &str,
@@ -34,21 +34,9 @@ pub fn clean(
             "" => is_plausible(&text, e) && is_same_text(&text, e),
             _ => !e.trim().is_empty(),
         };
-        let said = match cfg.prompt.trim() {
-            "" => text.clone(),
-            _ => remove_fillers(&text),
-        };
-        match edit(&said).filter(fits) {
-            Some(edited) => text = edited,
-            None if cfg.remove_fillers => text = remove_fillers(&text),
-            None => {}
+        if let Some(edited) = edit(&text).filter(fits) {
+            text = edited;
         }
-        if cfg.voice_commands {
-            text = voice_commands(&text);
-        }
-    }
-    for (from, to) in &cfg.replacements {
-        text = replace_word(&text, from, to);
     }
     squeeze(&text, |c| c == ' ' || c == '\t')
         .trim_matches(' ')
@@ -210,198 +198,6 @@ fn is_same_text(before: &str, after: &str) -> bool {
     new * 2 <= after.len()
 }
 
-/// "Scratch that" and nothing else: take back the previous dictation.
-pub fn is_undo(raw: &str) -> bool {
-    const LEAD: [&str; 8] = ["actually", "no", "wait", "oh", "okay", "ok", "um", "uh"];
-    let said = raw.trim_end_matches(|c| !is_word(c));
-    // "scratch that" is the last 12 letters.
-    let Some((at, _)) = said.char_indices().nth_back(11) else {
-        return false;
-    };
-    let (lead, end) = said.split_at(at);
-    // Before it, only these words, each followed by something other than a letter or digit.
-    let alone = lead.is_empty() || lead.ends_with(|c| !is_word(c));
-    let mut words = lead.split(|c| !is_word(c)).filter(|w| !w.is_empty());
-    after(end, "scratch that") == Some("")
-        && alone
-        && words.all(|w| LEAD.iter().any(|l| after(w, l) == Some("")))
-}
-
-fn remove_fillers(text: &str) -> String {
-    // "So, um, I" -> "So, I"; "Um, I think" -> "I think"; "I uh think" -> "I think"
-    let mut out = text.to_string();
-    // Neighbouring fillers share a separator, so repeat until nothing is left.
-    loop {
-        let next = replace(&out, |at| filler(&out, at));
-        if next == out {
-            break;
-        }
-        out = next;
-    }
-    let out = squeeze(out.trim_start_matches([' ', ',']), char::is_whitespace);
-
-    // Collapse stutters of words that are never doubled on purpose.
-    const STUTTER: [&str; 12] = [
-        "i", "the", "a", "an", "to", "and", "we", "of", "it's", "i'm", "in", "my",
-    ];
-    let mut words: Vec<&str> = Vec::new();
-    for word in out.split(' ') {
-        let key = |w: &str| w.trim_end_matches(',').to_lowercase();
-        if let Some(last) = words.last()
-            && key(last) == word.to_lowercase()
-            && STUTTER.contains(&key(last).as_str())
-        {
-            let first = words.pop().unwrap();
-            words.push(first.trim_end_matches(','));
-            continue;
-        }
-        words.push(word);
-    }
-    capitalize_like(&words.join(" "), text)
-}
-
-/// A filler word at `at`, with the space or comma before it and a comma or dots after it. It is
-/// replaced by that space or comma.
-fn filler(text: &str, at: usize) -> Option<(usize, String)> {
-    let rest = &text[at..];
-    let mut tries = Vec::new();
-    if at == 0 {
-        tries.push(0);
-    }
-    if let Some(c) = rest
-        .chars()
-        .next()
-        .filter(|&c| c.is_whitespace() || c == ',')
-    {
-        tries.push(c.len_utf8());
-    }
-    tries.into_iter().find_map(|kept| {
-        let word = rest[kept..].trim_start_matches(char::is_whitespace);
-        let length = word.find(|c| !is_word(c)).unwrap_or(word.len());
-        if !is_filler(&word[..length].to_ascii_lowercase()) {
-            return None;
-        }
-        let tail = &word[length..];
-        let tail = ["...", "…", ",", "."]
-            .iter()
-            .find_map(|p| tail.strip_prefix(p));
-        let end = text.len() - tail.unwrap_or(&word[length..]).len();
-        Some((end, rest[..kept].to_string()))
-    })
-}
-
-/// "um", "uhh", "uhm", "erm", "hmm" and the like.
-fn is_filler(word: &str) -> bool {
-    let only = |text: &str, c| !text.is_empty() && text.chars().all(|x| x == c);
-    let without = |c| word.trim_start_matches(c);
-    let u = without('u');
-    let h = without('h');
-    u.len() < word.len() && (only(u, 'm') || only(u, 'h'))
-        || word.strip_prefix("uh").is_some_and(|m| only(m, 'm'))
-        || word.strip_prefix("er").is_some_and(|m| only(m, 'm'))
-        || h.len() < word.len() && h.len() >= 2 && only(h, 'm')
-}
-
-/// Keep a capital first letter when the original had one.
-fn capitalize_like(text: &str, original: &str) -> String {
-    let mut chars = text.chars();
-    match chars.next() {
-        Some(c) if original.starts_with(char::is_uppercase) => {
-            c.to_uppercase().collect::<String>() + chars.as_str()
-        }
-        _ => text.to_string(),
-    }
-}
-
-/// Commands count only as a phrase of their own, so "a new line of shoes" stays as it is.
-fn voice_commands(text: &str) -> String {
-    let mut out = String::new();
-    let mut rest = text;
-    while let Some((start, end, before, command)) = find_command(rest) {
-        out.push_str(&rest[..start]);
-        out.push_str(before.trim_end());
-        rest = &rest[end..];
-        match command {
-            "scratch that" => {
-                let body = out.trim_end_matches(|c: char| !c.is_alphanumeric());
-                let keep = body.rfind(['.', '!', '?', '\n']).map_or(0, |i| i + 1);
-                out.truncate(keep);
-                if !out.is_empty() && !out.ends_with('\n') {
-                    out.push(' ');
-                }
-            }
-            "new paragraph" => out.push_str("\n\n"),
-            _ => out.push('\n'),
-        }
-        let mut chars = rest.chars();
-        if let Some(first) = chars.next() {
-            out.extend(first.to_uppercase());
-            rest = chars.as_str();
-        }
-    }
-    out + rest
-}
-
-/// The first command in the text: where it starts and ends, the punctuation and space before it,
-/// and which one. It follows the start or punctuation, maybe after "actually," or the like, and
-/// ends the text or comes before punctuation.
-fn find_command(text: &str) -> Option<(usize, usize, &str, &'static str)> {
-    const COMMANDS: [&str; 4] = ["new line", "newline", "new paragraph", "scratch that"];
-    const LEAD: [&str; 5] = ["actually", "no", "wait", "oh", "okay"];
-    let punctuation = |c: char| ".,!?;:".contains(c);
-    // Where it may start, and where the punctuation and space before it end.
-    let starts = text.char_indices().flat_map(|(at, c)| {
-        let start = (at == 0).then_some((0, 0));
-        let mark = punctuation(c).then(|| {
-            let spaces = text[at + 1..].trim_start_matches(char::is_whitespace);
-            (at, text.len() - spaces.len())
-        });
-        start.into_iter().chain(mark)
-    });
-    for (start, lead) in starts {
-        let mut at = lead;
-        'lead: loop {
-            for word in LEAD {
-                let Some(rest) = after(&text[at..], word) else {
-                    continue;
-                };
-                let rest = rest.strip_prefix(',').unwrap_or(rest);
-                let next = rest.trim_start_matches(char::is_whitespace);
-                if next.len() < rest.len() {
-                    at = text.len() - next.len();
-                    continue 'lead;
-                }
-            }
-            break;
-        }
-        for command in COMMANDS {
-            let Some(rest) = after(&text[at..], command) else {
-                continue;
-            };
-            let end = match rest.strip_prefix(punctuation) {
-                Some(rest) => text.len() - rest.trim_start_matches(char::is_whitespace).len(),
-                None if rest.is_empty() => text.len(),
-                None => continue,
-            };
-            return Some((start, end, &text[start..lead], command));
-        }
-    }
-    None
-}
-
-fn replace_word(text: &str, from: &str, to: &str) -> String {
-    let from = from.trim();
-    if from.is_empty() {
-        return text.to_string();
-    }
-    // A word edge only means something next to a letter or digit ("C++" ends in none).
-    let edges = [from.chars().next(), from.chars().next_back()]
-        .map(|c| c.is_some_and(|c| c.is_alphanumeric()));
-    replace(text, |at| {
-        Some((phrase_at(text, at, from, edges)?, to.to_string()))
-    })
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -413,36 +209,13 @@ mod tests {
         }
     }
 
-    #[track_caller]
-    fn check(raw: &str, want: &str) {
-        assert_eq!(clean(raw, "en", &cfg(), |_| None), want, "from {raw:?}");
-    }
-
-    #[test]
-    fn commands() {
-        check("Hi Bob, new line, how are you?", "Hi Bob,\nHow are you?");
-        check("Done. New paragraph. next topic", "Done.\n\nNext topic");
-        check(
-            "We sell a new line of shoes.",
-            "We sell a new line of shoes.",
-        );
-        check(
-            "First point. Second point. Scratch that. Third point.",
-            "First point. Third point.",
-        );
-        check("Wrong thing. Scratch that.", "");
-        check(
-            "Keep this. Meet at two. Actually, scratch that. Meet at three.",
-            "Keep this. Meet at three.",
-        );
-        check("One. New line.", "One.\n");
-    }
-
     #[test]
     fn edits_that_lose_text_are_rejected() {
         let long = "The quarterly report covers sales, hiring and the new office in Lisbon.";
         let edit = |text: &str, reply: &str| clean(text, "en", &cfg(), |_| Some(reply.into()));
         assert_eq!(edit(long, "Report."), long);
+        let raw = "Um, I, I think so, new line, scratch that.";
+        assert_eq!(clean(raw, "en", &cfg(), |_| None), raw);
         let question = "What is the capital of France?";
         assert_eq!(edit(question, "Paris."), question);
         assert_eq!(
