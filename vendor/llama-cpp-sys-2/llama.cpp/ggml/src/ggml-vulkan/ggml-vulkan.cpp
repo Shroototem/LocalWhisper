@@ -1057,7 +1057,17 @@ std::unique_ptr<vk_queue> ggml_vk_create_queue(vk_device& device, uint32_t queue
         h = std::make_shared<vk_queue_handle_synchronized>();
     }
 
+#ifdef _WIN32
+    // LocalWhisper: the older call does the same here, and also works in Wine 11, where getQueue2()
+    // returns nothing most of the time.
+    typedef void (VKAPI_PTR * get_queue_t)(VkDevice, uint32_t, uint32_t, VkQueue *);
+    const auto get_queue = (get_queue_t) vkGetDeviceProcAddr(device->device, "vkGetDeviceQueue");
+    VkQueue queue = VK_NULL_HANDLE;
+    get_queue(device->device, queue_family_index, queue_index, &queue);
+    h->queue = queue;
+#else
     h->queue = device->device.getQueue2(queue_info2);
+#endif
     h->device = device;
     // Avoid concurrent submissions on NVIDIA due to driver bug.
     if (device->vendor_id == VK_VENDOR_ID_NVIDIA) {
@@ -4117,7 +4127,9 @@ vk_device ggml_vk_get_device(size_t idx) {
                 device->shader_64b_indexing = true;
 #endif
             } else if (strcmp(VK_KHR_INTERNALLY_SYNCHRONIZED_QUEUES_EXTENSION_NAME, properties.extensionName) == 0) {
+#ifndef _WIN32 // LocalWhisper: such a queue can only be had with getQueue2(), see ggml_vk_create_queue().
                 internally_sync_support = true;
+#endif
             } else if (strcmp("VK_EXT_device_fault", properties.extensionName) == 0) {
                 device->device_fault = true;
             }
