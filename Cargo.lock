@@ -2090,6 +2090,7 @@ dependencies = [
  "wayland-client",
  "wayland-protocols",
  "whisper-rs",
+ "windows",
  "wl-clipboard-rs",
  "x11rb",
  "xkbcommon",

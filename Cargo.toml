@@ -9,35 +9,63 @@ license = "MIT"
 llama-cpp-sys-2 = { version = "0.1.161", default-features = false }
 llama-cpp-2 = { version = "0.1.161", default-features = false, features = ["vulkan"] }
 anyhow = "1.0.105"
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
+sha2 = "0.11.3"
+transcribe-cpp = { version = "0.6.0", default-features = false, features = ["vulkan"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+ureq = { version = "3", default-features = false, features = ["json", "rustls-no-provider", "rustls-webpki-roots"] }
+whisper-rs = { version = "0.16", features = ["raw-api", "vulkan"] }
+eframe = { version = "0.38", default-features = false, features = ["accesskit", "clipboard", "default_fonts", "glow", "wayland", "x11"] }
+# Reads the settings, and changes one without losing the comments and layout around it.
+toml_edit = { version = "0.25", features = ["serde"] }
+minijinja = { version = "3.1.0", default-features = false, features = ["builtins", "macros", "serde", "loop_controls", "adjacent_loop_items"] }
+minijinja-contrib = { version = "3.1.0", default-features = false, features = ["pycompat"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
 cpal = { version = "0.18", features = ["pulseaudio"] }
 evdev = "0.13.2"
 ksni = { version = "0.3.9", default-features = false, features = ["async-io", "blocking"] }
 libc = "0.2.191"
 # The sound server, to mute other apps' microphone recordings. Already used by cpal.
 pulseaudio = "0.3.2"
-serde = { version = "1.0.230", features = ["derive"] }
-serde_json = "1.0.157"
-sha2 = "0.11.3"
 signal-hook = "0.4.6"
 # The version winit uses, so there is only one copy.
 smithay-client-toolkit = { version = "0.19.2", default-features = false, features = ["calloop"] }
-transcribe-cpp = { version = "0.6.0", default-features = false, features = ["vulkan"] }
-rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
-ureq = { version = "3", default-features = false, features = ["json", "rustls-no-provider", "rustls-webpki-roots"] }
-whisper-rs = { version = "0.16", features = ["raw-api", "vulkan"] }
 wl-clipboard-rs = "0.9.5"
 zbus = "5"
-eframe = { version = "0.38", default-features = false, features = ["accesskit", "clipboard", "default_fonts", "glow", "wayland", "x11"] }
-# Reads the settings, and changes one without losing the comments and layout around it.
-toml_edit = { version = "0.25", features = ["serde"] }
 xkbcommon = "0.9"
 x11rb = { version = "0.13.2", features = ["randr", "resource_manager", "shape", "xinput", "xkb", "xtest"] }
 wayland-client = "0.31"
 wayland-backend = { version = "0.3", features = ["client_system"] }
 wayland-protocols = { version = "0.32", features = ["client", "unstable"] }
 raw-window-handle = "0.6"
-minijinja = { version = "3.1.0", default-features = false, features = ["builtins", "macros", "serde", "loop_controls", "adjacent_loop_items"] }
-minijinja-contrib = { version = "3.1.0", default-features = false, features = ["pycompat"] }
+
+[target.'cfg(windows)'.dependencies]
+cpal = "0.18"
+# The version cpal uses, so there is only one copy.
+windows = { version = "0.62.2", features = [
+    "Win32_Graphics_Gdi",
+    "Win32_Media_Audio",
+    "Win32_Security",
+    "Win32_Storage_FileSystem",
+    "Win32_System_Com",
+    "Win32_System_Console",
+    "Win32_System_DataExchange",
+    "Win32_System_Diagnostics_Debug",
+    "Win32_System_IO",
+    "Win32_System_JobObjects",
+    "Win32_System_Memory",
+    "Win32_System_Pipes",
+    "Win32_System_Registry",
+    "Win32_System_Threading",
+    "Win32_UI_Accessibility",
+    "Win32_UI_Controls_Dialogs",
+    "Win32_UI_HiDpi",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+] }
 
 # One program holds all engines, so they must share one ggml. See vendor/whisper-rs-sys/build.rs.
 [patch.crates-io]

@@ -5,3 +5,8 @@ CMAKE_INCLUDE_PATH = { value = "vendor/gpu-headers/include", relative = true }
 # Any PC processor since about 2015, so the folder still works on another machine.
 [build]
 rustflags = ["-C", "target-cpu=x86-64-v3"]
+
+# The same for Windows, plus: no .dll files to ship. See build-windows.sh.
+[target.x86_64-pc-windows-gnullvm]
+linker = "x86_64-w64-mingw32-clang"
+rustflags = ["-C", "target-cpu=x86-64-v3", "-C", "target-feature=+crt-static"]
