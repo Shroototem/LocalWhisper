@@ -153,6 +153,9 @@ pub fn changed(setting: &str, value: Json) -> Result<(String, Config)> {
 
 pub fn write(text: &str) -> Result<()> {
     let path = paths::config();
+    // Editing the text drops the line ends of Windows.
+    #[cfg(windows)]
+    let text = text.replace("\r\n", "\n").replace('\n', "\r\n");
     std::fs::write(&path, text).with_context(|| format!("writing {}", path.display()))
 }
 

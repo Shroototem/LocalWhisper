@@ -176,8 +176,8 @@ the same there, apart from this:
 - To see what the app has to say, start it with `localwhisper.exe 2> log.txt`.
 - Only the autostart entry, in the registry, is kept outside the folder.
 
-This has not been tried on a real Windows PC yet. With Wine, it transcribes and edits on the processor,
-but crashes on the graphics card. If it crashes on Windows too, put `use_gpu = false` in `config.toml`.
+This has not been tried on a real Windows PC yet, only with Wine. If it crashes on the graphics card,
+put `use_gpu = false` in `config.toml`.
 
 ## Requirements and limits
 

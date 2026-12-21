@@ -4,10 +4,9 @@ use crate::windows::{registry, tray};
 use anyhow::{Context, Result};
 use std::path::PathBuf;
 
-/// Whether windows are to be light instead of dark.
+/// Whether windows are to be light instead of dark: always dark here.
 pub fn light() -> bool {
-    let key = r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize";
-    registry::number(key, "AppsUseLightTheme") != Some(0)
+    false
 }
 
 pub fn accent() -> Option<[u8; 3]> {
