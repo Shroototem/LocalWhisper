@@ -1,6 +1,6 @@
 # LocalWhisper
 
-Free, private voice typing for any window on Linux, written in Rust. Hold a key, speak, let go, and
+Free, private voice typing for any window on Linux and Windows, written in Rust. Hold a key, speak, let go, and
 clean text appears where your cursor is. Speech recognition and AI editing both run on your own GPU.
 Nothing you say leaves this machine.
 
@@ -149,6 +149,36 @@ also runs the real models on a short clip.
 
 `target/` only speeds up the next build and can be deleted.
 
+## Windows
+
+For 64-bit Windows 10 and 11. On a Linux PC, this builds `localwhisper.exe` and puts it in this folder:
+
+```
+./build-windows.sh
+```
+
+It needs CMake and Clang, and downloads the other tools once, about 240 MB, into
+`~/.cache/localwhisper/windows-tools`, which you can delete any time.
+
+Copy `localwhisper.exe` into a folder of its own on the Windows PC and start it. Copy `models/` along
+with it, or it downloads the two models on its first start, 1.5 GB. Everything else on this page is
+the same there, apart from this:
+
+- The dictation key is **Win+Space**, which then no longer switches the keyboard layout. A key that
+  another program uses is taken without asking.
+- Text is pasted with Ctrl+V.
+- Windows warns about a program from an unknown publisher, because it is not signed. Choose "More info",
+  then "Run anyway".
+- The icon may first be behind the arrow next to the clock.
+- Text does not reach the window of a program that runs as administrator. It is copied instead.
+- Commands go like `localwhisper.exe status`. The terminal does not wait for them, so the answer comes
+  after the next prompt. In PowerShell, add `| Out-Host`, and in cmd, start them with `start /wait`.
+- To see what the app has to say, start it with `localwhisper.exe 2> log.txt`.
+- Only the autostart entry, in the registry, is kept outside the folder.
+
+This has not been tried on a real Windows PC yet. With Wine, it transcribes and edits on the processor,
+but crashes on the graphics card. If it crashes on Windows too, put `use_gpu = false` in `config.toml`.
+
 ## Requirements and limits
 
 - Any X11 desktop, or a Wayland desktop with clipboard control and layer-shell: KDE Plasma, Hyprland,
@@ -170,12 +200,13 @@ through llama.cpp), `insert` pastes it and restores your clipboard, `daemon` tie
 For that last part the app runs as two processes of the same program: a tiny watcher and the app.
 `hotkey` gets the dictation key from KDE, and `x11/` has everything for X11 desktops. `settings` is the settings window (`look` is its style,
 `capture` records a new key, `pick` asks for a file), a third process that only exists while the window is open.
+`windows/` has the Windows version of each file that has the same name there.
 `models` downloads and lists the models, `hub` looks them up on Hugging Face, `gguf` looks into GGUF files, and `convert` makes them from
 safetensors.
 
 The libraries in `vendor/` are copies, cut down to what this program uses:
 
-- `llama-cpp-sys-2` has only the x86 and Vulkan code for Linux, and stores its GPU programs compressed. They
+- `llama-cpp-sys-2` has only the x86 and Vulkan code for Linux and Windows, and stores its GPU programs compressed. They
   would otherwise take up 37 MB of the program. They are also kept ready-made in `shaders/`, because
   compiling them takes most of the build. If you change their source, they are compiled again, which
   needs `glslc`; `LOCALWHISPER_SAVE_SHADERS=1 ./build.sh` then stores the new ones.
