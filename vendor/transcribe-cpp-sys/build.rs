@@ -21,6 +21,8 @@ fn main() {
         .include(root.join("include"))
         .include(root.join("src"))
         .include(Path::new(&shared).join("include"))
+        // For M_PI on Windows.
+        .define("_USE_MATH_DEFINES", None)
         .define("TRANSCRIBE_STATIC", None)
         .define("TRANSCRIBE_BUILD", None)
         .define("TRANSCRIBE_COMMIT", "\"0.6.0\"")

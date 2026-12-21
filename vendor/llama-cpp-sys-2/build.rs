@@ -92,8 +92,14 @@ fn main() {
     for library in ["ggml-base", "ggml-cpu", "ggml-vulkan", "ggml", "llama", "mtmd", "vendor-hash"] {
         println!("cargo:rustc-link-lib=static={library}");
     }
-    println!("cargo:rustc-link-lib=vulkan");
-    println!("cargo:rustc-link-lib=stdc++");
+    if env::var("CARGO_CFG_TARGET_OS").unwrap() == "windows" {
+        // Part of the program, so that no .dll has to come with it. Vulkan is loaded when the
+        // program runs, see ggml-vulkan-windows.cpp.
+        println!("cargo:rustc-link-lib=static:-bundle=c++");
+    } else {
+        println!("cargo:rustc-link-lib=vulkan");
+        println!("cargo:rustc-link-lib=stdc++");
+    }
 }
 
 /// Compiling the GPU programs takes minutes of processor time and gives the same result

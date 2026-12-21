@@ -76,7 +76,8 @@ else()
 endif()
 
 # remove the lib prefix on win32 mingw
-if (WIN32)
+# LocalWhisper: Rust looks for the names with it.
+if (WIN32 AND NOT MINGW)
     set(CMAKE_STATIC_LIBRARY_PREFIX "")
     set(CMAKE_SHARED_LIBRARY_PREFIX "")
     set(CMAKE_SHARED_MODULE_PREFIX  "")

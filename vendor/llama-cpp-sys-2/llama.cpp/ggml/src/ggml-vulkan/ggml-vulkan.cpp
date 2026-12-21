@@ -575,6 +575,9 @@ static bool ggml_vk_roll_bk_loop(const uint32_t * code, size_t word_count, std::
 }
 
 // LocalWhisper: the shaders are stored compressed, see src/shaders.rs. Their data is just a name.
+#ifdef _WIN32
+bool localwhisper_load_vulkan();
+#endif
 extern "C" bool localwhisper_shader(const char * name, void * out, size_t size);
 
 static void ggml_vk_create_pipeline_func(vk_device& device, vk_pipeline& pipeline, size_t spv_size, const void* spv_data, const std::string entrypoint,
@@ -5193,6 +5196,12 @@ void ggml_vk_instance_init() {
     }
     VK_LOG_DEBUG("ggml_vk_instance_init()");
 
+#ifdef _WIN32
+    // LocalWhisper: see ggml-vulkan-windows.cpp.
+    if (!localwhisper_load_vulkan()) {
+        throw std::runtime_error("this PC has no Vulkan");
+    }
+#endif
     // See https://github.com/KhronosGroup/Vulkan-Hpp?tab=readme-ov-file#extensions--per-device-function-pointers-
     ggml_vk_default_dispatcher_instance.init(vkGetInstanceProcAddr);
 

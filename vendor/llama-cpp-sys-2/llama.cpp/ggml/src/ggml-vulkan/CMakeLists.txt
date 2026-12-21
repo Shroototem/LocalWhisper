@@ -7,7 +7,13 @@ if (POLICY CMP0147)
 endif()
 
 # LocalWhisper: with LOCALWHISPER_SHADERS, use the shaders compiled earlier. See build.rs.
-if (LOCALWHISPER_SHADERS)
+if (WIN32 AND LOCALWHISPER_SHADERS)
+    # Only the headers: see ggml-vulkan-windows.cpp.
+    find_path(Vulkan_INCLUDE_DIR vulkan/vulkan.h REQUIRED)
+    add_library(Vulkan::Vulkan INTERFACE IMPORTED)
+    target_include_directories(Vulkan::Vulkan INTERFACE "${Vulkan_INCLUDE_DIR}")
+    set(Vulkan_FOUND ON)
+elseif (LOCALWHISPER_SHADERS)
     find_package(Vulkan REQUIRED)
 else()
     find_package(Vulkan COMPONENTS glslc REQUIRED)
@@ -73,6 +79,12 @@ if (Vulkan_FOUND)
                              ggml-vulkan-buffers.cpp
                              ggml-vulkan-debug.cpp
                             )
+
+    if (WIN32)
+        target_sources(ggml-vulkan PRIVATE ggml-vulkan-windows.cpp)
+        # The bundled headers only have the Linux half of this, and nothing uses it.
+        target_compile_definitions(ggml-vulkan PRIVATE VULKAN_HPP_ENABLE_DYNAMIC_LOADER_TOOL=0)
+    endif()
 
     # LocalWhisper: this only drives the GPU, so it can be small.
     target_compile_options(ggml-vulkan PRIVATE -Os)
