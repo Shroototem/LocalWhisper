@@ -2077,7 +2077,6 @@ dependencies = [
  "minijinja-contrib",
  "pulseaudio",
  "raw-window-handle",
- "regex",
  "rustls",
  "serde",
  "serde_json",

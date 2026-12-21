@@ -1,15 +1,6 @@
 //! Turns a raw transcript into text worth inserting.
 
 use crate::config::Text;
-use regex::{Captures, Regex};
-use std::sync::LazyLock;
-
-macro_rules! re {
-    ($pattern:expr) => {{
-        static RE: LazyLock<Regex> = LazyLock::new(|| Regex::new($pattern).unwrap());
-        &*RE
-    }};
-}
 
 /// Things Whisper invents when it hears noise; never real dictation.
 const HALLUCINATIONS: [&str; 5] = [
@@ -28,8 +19,7 @@ pub fn clean(
     cfg: &Text,
     edit: impl FnOnce(&str) -> Option<String>,
 ) -> String {
-    let mut text = re!(r"\[[A-Za-z_ ]+\]|\((?i:music|applause|laughter|silence|inaudible)\)|♪")
-        .replace_all(raw, "")
+    let mut text = replace(raw, |at| Some((at + noise(&raw[at..])?, String::new())))
         .trim()
         .to_string();
     let bare = text
@@ -60,10 +50,107 @@ pub fn clean(
     for (from, to) in &cfg.replacements {
         text = replace_word(&text, from, to);
     }
-    re!(r"[ \t]+")
-        .replace_all(&text, " ")
+    squeeze(&text, |c| c == ' ' || c == '\t')
         .trim_matches(' ')
         .to_string()
+}
+
+/// What `\w` matches: letters, digits and the underscore.
+pub fn is_word(c: char) -> bool {
+    c.is_alphanumeric() || c == '_'
+}
+
+/// The same letter, in any case.
+fn same(a: char, b: char) -> bool {
+    a == b || a.to_lowercase().eq(b.to_lowercase()) || a.to_uppercase().eq(b.to_uppercase())
+}
+
+/// The rest of `text` after `start`, in any case.
+fn after<'a>(text: &'a str, start: &str) -> Option<&'a str> {
+    let mut rest = text.chars();
+    for wanted in start.chars() {
+        if !same(rest.next()?, wanted) {
+            return None;
+        }
+    }
+    Some(rest.as_str())
+}
+
+/// Whether a word starts or ends between the two.
+fn edge(before: Option<char>, after: Option<char>) -> bool {
+    before.is_some_and(is_word) != after.is_some_and(is_word)
+}
+
+/// Where `phrase` ends if it is at `at`, in any case. `edges` asks for a word to start or end on
+/// either side, like `\b`.
+fn phrase_at(text: &str, at: usize, phrase: &str, edges: [bool; 2]) -> Option<usize> {
+    let rest = after(&text[at..], phrase)?;
+    let end = text.len() - rest.len();
+    let ok = |edge_wanted: bool, at: usize| {
+        !edge_wanted || edge(text[..at].chars().next_back(), text[at..].chars().next())
+    };
+    (ok(edges[0], at) && ok(edges[1], end)).then_some(end)
+}
+
+/// Whether the text has `phrase` as words of their own.
+fn has_words(text: &str, phrase: &str) -> bool {
+    let mut starts = text.char_indices().map(|(at, _)| at);
+    starts.any(|at| phrase_at(text, at, phrase, [true; 2]).is_some())
+}
+
+/// Every match from the left, replaced, the way regular expressions do it. `find` gets where to
+/// look and says where its match ends and what to put there instead.
+fn replace(text: &str, find: impl Fn(usize) -> Option<(usize, String)>) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut at = 0;
+    while let Some(c) = text[at..].chars().next() {
+        match find(at).filter(|(end, _)| *end > at) {
+            Some((end, instead)) => {
+                out += &instead;
+                at = end;
+            }
+            None => {
+                out.push(c);
+                at += c.len_utf8();
+            }
+        }
+    }
+    out
+}
+
+/// Each run of blanks as one space.
+fn squeeze(text: &str, blank: impl Fn(char) -> bool) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut blanks = false;
+    for c in text.chars() {
+        match blank(c) {
+            true if blanks => {}
+            true => out.push(' '),
+            false => out.push(c),
+        }
+        blanks = blank(c);
+    }
+    out
+}
+
+/// How long the mark of a noise is that `text` starts with: "[BLANK_AUDIO]", "(music)" or "♪".
+fn noise(text: &str) -> Option<usize> {
+    if text.starts_with('♪') {
+        return Some('♪'.len_utf8());
+    }
+    if let Some(inner) = text.strip_prefix('[') {
+        let name = inner.find(|c: char| !(c.is_ascii_alphabetic() || c == '_' || c == ' '));
+        let name = name.unwrap_or(inner.len());
+        if name > 0 && inner[name..].starts_with(']') {
+            return Some(name + 2);
+        }
+    }
+    let inner = text.strip_prefix('(')?;
+    let names = ["music", "applause", "laughter", "silence", "inaudible"];
+    let rest = names
+        .iter()
+        .find_map(|n| after(inner, n)?.strip_prefix(')'))?;
+    Some(text.len() - rest.len())
 }
 
 /// For voice models that do not say which language they heard: look for words that are common in
@@ -85,10 +172,29 @@ pub fn is_english(text: &str) -> bool {
 
 /// Reject an edit that lost most of the text although the speaker corrected nothing.
 fn is_plausible(before: &str, after: &str) -> bool {
-    let corrected = re!(
-        r"(?i)\b(scratch|delete|undo|never ?mind|forget|ignore|no|not|nope|wait|sorry|actually|mean|meant|rather|instead|correction|oops)\b"
-    );
-    after.len() * 2 > before.len() || before.len() < 40 || corrected.is_match(before)
+    const CORRECTIONS: [&str; 19] = [
+        "scratch",
+        "delete",
+        "undo",
+        "never mind",
+        "nevermind",
+        "forget",
+        "ignore",
+        "no",
+        "not",
+        "nope",
+        "wait",
+        "sorry",
+        "actually",
+        "mean",
+        "meant",
+        "rather",
+        "instead",
+        "correction",
+        "oops",
+    ];
+    let corrected = || CORRECTIONS.iter().any(|w| has_words(before, w));
+    after.len() * 2 > before.len() || before.len() < 40 || corrected()
 }
 
 /// Reject an answer to the text: an edit has few words that were not said.
@@ -106,26 +212,33 @@ fn is_same_text(before: &str, after: &str) -> bool {
 
 /// "Scratch that" and nothing else: take back the previous dictation.
 pub fn is_undo(raw: &str) -> bool {
-    re!(r"(?i)^\W*(?:(?:actually|no|wait|oh|okay|ok|um|uh)\W+)*scratch that\W*$").is_match(raw)
+    const LEAD: [&str; 8] = ["actually", "no", "wait", "oh", "okay", "ok", "um", "uh"];
+    let said = raw.trim_end_matches(|c| !is_word(c));
+    // "scratch that" is the last 12 letters.
+    let Some((at, _)) = said.char_indices().nth_back(11) else {
+        return false;
+    };
+    let (lead, end) = said.split_at(at);
+    // Before it, only these words, each followed by something other than a letter or digit.
+    let alone = lead.is_empty() || lead.ends_with(|c| !is_word(c));
+    let mut words = lead.split(|c| !is_word(c)).filter(|w| !w.is_empty());
+    after(end, "scratch that") == Some("")
+        && alone
+        && words.all(|w| LEAD.iter().any(|l| after(w, l) == Some("")))
 }
 
 fn remove_fillers(text: &str) -> String {
     // "So, um, I" -> "So, I"; "Um, I think" -> "I think"; "I uh think" -> "I think"
-    let filler = re!(r"(?i)(^|[\s,])\s*\b(?:u+m+|u+h+|uhm+|erm+|h+mm+)\b(?:\.\.\.|…|[,.])?");
     let mut out = text.to_string();
     // Neighbouring fillers share a separator, so repeat until nothing is left.
     loop {
-        let next = filler
-            .replace_all(&out, |c: &Captures| c[1].to_string())
-            .into_owned();
+        let next = replace(&out, |at| filler(&out, at));
         if next == out {
             break;
         }
         out = next;
     }
-    let out = re!(r"\s+")
-        .replace_all(out.trim_start_matches([' ', ',']), " ")
-        .into_owned();
+    let out = squeeze(out.trim_start_matches([' ', ',']), char::is_whitespace);
 
     // Collapse stutters of words that are never doubled on purpose.
     const STUTTER: [&str; 12] = [
@@ -147,6 +260,48 @@ fn remove_fillers(text: &str) -> String {
     capitalize_like(&words.join(" "), text)
 }
 
+/// A filler word at `at`, with the space or comma before it and a comma or dots after it. It is
+/// replaced by that space or comma.
+fn filler(text: &str, at: usize) -> Option<(usize, String)> {
+    let rest = &text[at..];
+    let mut tries = Vec::new();
+    if at == 0 {
+        tries.push(0);
+    }
+    if let Some(c) = rest
+        .chars()
+        .next()
+        .filter(|&c| c.is_whitespace() || c == ',')
+    {
+        tries.push(c.len_utf8());
+    }
+    tries.into_iter().find_map(|kept| {
+        let word = rest[kept..].trim_start_matches(char::is_whitespace);
+        let length = word.find(|c| !is_word(c)).unwrap_or(word.len());
+        if !is_filler(&word[..length].to_ascii_lowercase()) {
+            return None;
+        }
+        let tail = &word[length..];
+        let tail = ["...", "…", ",", "."]
+            .iter()
+            .find_map(|p| tail.strip_prefix(p));
+        let end = text.len() - tail.unwrap_or(&word[length..]).len();
+        Some((end, rest[..kept].to_string()))
+    })
+}
+
+/// "um", "uhh", "uhm", "erm", "hmm" and the like.
+fn is_filler(word: &str) -> bool {
+    let only = |text: &str, c| !text.is_empty() && text.chars().all(|x| x == c);
+    let without = |c| word.trim_start_matches(c);
+    let u = without('u');
+    let h = without('h');
+    u.len() < word.len() && (only(u, 'm') || only(u, 'h'))
+        || word.strip_prefix("uh").is_some_and(|m| only(m, 'm'))
+        || word.strip_prefix("er").is_some_and(|m| only(m, 'm'))
+        || h.len() < word.len() && h.len() >= 2 && only(h, 'm')
+}
+
 /// Keep a capital first letter when the original had one.
 fn capitalize_like(text: &str, original: &str) -> String {
     let mut chars = text.chars();
@@ -160,17 +315,13 @@ fn capitalize_like(text: &str, original: &str) -> String {
 
 /// Commands count only as a phrase of their own, so "a new line of shoes" stays as it is.
 fn voice_commands(text: &str) -> String {
-    let re = re!(
-        r"(?i)(?P<before>^|[.,!?;:]\s*)(?:(?:actually|no|wait|oh|okay),?\s+)*(?P<cmd>new line|newline|new paragraph|scratch that)(?:[.,!?;:]\s*|$)"
-    );
     let mut out = String::new();
     let mut rest = text;
-    while let Some(c) = re.captures(rest) {
-        let whole = c.get(0).unwrap();
-        out.push_str(&rest[..whole.start()]);
-        out.push_str(c["before"].trim_end());
-        rest = &rest[whole.end()..];
-        match c["cmd"].to_lowercase().as_str() {
+    while let Some((start, end, before, command)) = find_command(rest) {
+        out.push_str(&rest[..start]);
+        out.push_str(before.trim_end());
+        rest = &rest[end..];
+        match command {
             "scratch that" => {
                 let body = out.trim_end_matches(|c: char| !c.is_alphanumeric());
                 let keep = body.rfind(['.', '!', '?', '\n']).map_or(0, |i| i + 1);
@@ -191,29 +342,64 @@ fn voice_commands(text: &str) -> String {
     out + rest
 }
 
+/// The first command in the text: where it starts and ends, the punctuation and space before it,
+/// and which one. It follows the start or punctuation, maybe after "actually," or the like, and
+/// ends the text or comes before punctuation.
+fn find_command(text: &str) -> Option<(usize, usize, &str, &'static str)> {
+    const COMMANDS: [&str; 4] = ["new line", "newline", "new paragraph", "scratch that"];
+    const LEAD: [&str; 5] = ["actually", "no", "wait", "oh", "okay"];
+    let punctuation = |c: char| ".,!?;:".contains(c);
+    // Where it may start, and where the punctuation and space before it end.
+    let starts = text.char_indices().flat_map(|(at, c)| {
+        let start = (at == 0).then_some((0, 0));
+        let mark = punctuation(c).then(|| {
+            let spaces = text[at + 1..].trim_start_matches(char::is_whitespace);
+            (at, text.len() - spaces.len())
+        });
+        start.into_iter().chain(mark)
+    });
+    for (start, lead) in starts {
+        let mut at = lead;
+        'lead: loop {
+            for word in LEAD {
+                let Some(rest) = after(&text[at..], word) else {
+                    continue;
+                };
+                let rest = rest.strip_prefix(',').unwrap_or(rest);
+                let next = rest.trim_start_matches(char::is_whitespace);
+                if next.len() < rest.len() {
+                    at = text.len() - next.len();
+                    continue 'lead;
+                }
+            }
+            break;
+        }
+        for command in COMMANDS {
+            let Some(rest) = after(&text[at..], command) else {
+                continue;
+            };
+            let end = match rest.strip_prefix(punctuation) {
+                Some(rest) => text.len() - rest.trim_start_matches(char::is_whitespace).len(),
+                None if rest.is_empty() => text.len(),
+                None => continue,
+            };
+            return Some((start, end, &text[start..lead], command));
+        }
+    }
+    None
+}
+
 fn replace_word(text: &str, from: &str, to: &str) -> String {
     let from = from.trim();
     if from.is_empty() {
         return text.to_string();
     }
-    // \b only means something next to a word character ("C++" ends in none).
-    let edge = |c: Option<char>| {
-        if c.is_some_and(|c| c.is_alphanumeric()) {
-            r"\b"
-        } else {
-            ""
-        }
-    };
-    let pattern = format!(
-        "(?i){}{}{}",
-        edge(from.chars().next()),
-        regex::escape(from),
-        edge(from.chars().last())
-    );
-    Regex::new(&pattern)
-        .unwrap()
-        .replace_all(text, regex::NoExpand(to))
-        .into_owned()
+    // A word edge only means something next to a letter or digit ("C++" ends in none).
+    let edges = [from.chars().next(), from.chars().next_back()]
+        .map(|c| c.is_some_and(|c| c.is_alphanumeric()));
+    replace(text, |at| {
+        Some((phrase_at(text, at, from, edges)?, to.to_string()))
+    })
 }
 
 #[cfg(test)]

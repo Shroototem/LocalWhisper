@@ -1,16 +1,14 @@
 //! Which models exist, which are installed, downloads, and the manual update check.
 //! Nothing here touches the network unless a file is missing or the user asks.
 
-use crate::{convert, gguf, hub, paths};
+use crate::{convert, gguf, hub, paths, text};
 use anyhow::{Context, Result, anyhow, bail, ensure};
-use regex::Regex;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::fs::{self, File, OpenOptions};
 use std::io::{BufReader, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
-use std::sync::LazyLock;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 const VAD_REPO: &str = "ggml-org/whisper-vad";
@@ -136,11 +134,18 @@ impl Part {
 
 /// The rest of a name that ends in "-00001-of-00003.gguf", and the number of parts.
 fn split(file: &str) -> Option<(&str, usize, &str)> {
-    static NUMBERED: LazyLock<Regex> =
-        LazyLock::new(|| Regex::new(r"^(.+)-\d{5}-of-(\d{5})(\.\w+)$").unwrap());
-    let (_, [name, count, extension]) = NUMBERED.captures(file)?.extract();
-    let count = count.parse().ok().filter(|count| *count > 0)?;
-    Some((name, count, extension))
+    let (stem, extension) = file.split_at(file.rfind('.')?);
+    let plain = extension.len() > 1 && extension[1..].chars().all(text::is_word);
+    // "-00001-of-00003" is 15 characters.
+    let name = stem.len().checked_sub(15).filter(|&n| n > 0 && plain)?;
+    let tail = stem.get(name..)?.as_bytes();
+    let digits = |part: &[u8]| part.iter().all(u8::is_ascii_digit);
+    let numbered = tail[0] == b'-' && digits(&tail[1..6]) && &tail[6..10] == b"-of-";
+    let count = std::str::from_utf8(&tail[10..])
+        .ok()
+        .filter(|c| digits(c.as_bytes()))?;
+    let count = count.parse().ok().filter(|count| numbered && *count > 0)?;
+    Some((&stem[..name], count, extension))
 }
 
 /// Big models come in numbered files. This names all of them, starting with the first. That one is
@@ -288,11 +293,31 @@ fn bare(file: &str) -> &str {
     }
 }
 
-/// "Q4_K_M" in "SmolLM3-Q4_K_M".
+/// "Q4_K_M" in "SmolLM3-Q4_K_M": what follows the first "-", "." or "_" that is followed by
+/// only that, like "UD-IQ4_XS", "Q8_0" or "BF16".
 fn quantization(stem: &str) -> Option<&str> {
-    static LAST: LazyLock<Regex> =
-        LazyLock::new(|| Regex::new(r"(?i)[-._]((UD-)?([A-Z]{0,3}Q\d\w*|BF16|F16|F32))$").unwrap());
-    Some(LAST.captures(stem)?.get(1)?.as_str())
+    let mut starts = stem
+        .match_indices(['-', '.', '_'])
+        .map(|(at, _)| &stem[at + 1..]);
+    starts.find(|rest| {
+        let unsloth = rest.get(..3).is_some_and(|p| p.eq_ignore_ascii_case("UD-"));
+        is_quantization(rest) || unsloth && is_quantization(&rest[3..])
+    })
+}
+
+/// "Q4_K_M", "IQ3_XXS", "TQ1_0", "BF16", "F16", "F32", in any case.
+fn is_quantization(name: &str) -> bool {
+    let upper = name.to_ascii_uppercase();
+    if ["BF16", "F16", "F32"].contains(&upper.as_str()) {
+        return true;
+    }
+    let b = upper.as_bytes();
+    (0..=3.min(b.len())).any(|letters| {
+        b[..letters].iter().all(u8::is_ascii_uppercase)
+            && b.get(letters) == Some(&b'Q')
+            && b.get(letters + 1).is_some_and(u8::is_ascii_digit)
+            && upper[letters + 2..].chars().all(text::is_word)
+    })
 }
 
 /// The most that is read from a download at once.
