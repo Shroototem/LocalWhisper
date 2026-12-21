@@ -5,7 +5,7 @@ use crate::config::{self, Config};
 use crate::hotkey::Hotkeys;
 use crate::hush::Hush;
 use crate::keys::Key;
-use crate::models::{self, Kind, Model, Updates, VAD_FILE};
+use crate::models::{self, Kind, Model, VAD_FILE};
 use crate::overlay::{Overlay, Show};
 use crate::socket::{self, Listener};
 use crate::tray::{self, Action, View};
@@ -35,7 +35,6 @@ enum Event {
     Worker(Report),
     Progress(u8),
     Downloaded(Pending, Result<()>),
-    Checked(Result<Updates>),
     /// A model of the user's own was copied into the folder.
     Added(Result<Model>),
     /// Asked for by the system. On Windows that comes from the tray icon's window.
@@ -52,10 +51,7 @@ pub struct State {
     pub download: Option<(String, u8)>,
     /// Of the download, such as "25.3 MB/s". Empty for the first second.
     pub speed: String,
-    pub checking: bool,
-    /// Size of waiting model updates, if the last check found any.
-    pub updates: Option<String>,
-    /// What the last update check or model switch had to say.
+    /// What the last download or model switch had to say.
     pub message: String,
     /// Process id of the settings window opened last.
     pub window: Option<u32>,
@@ -124,8 +120,6 @@ struct Daemon {
     wanted: Option<String>,
     /// Text model being switched to, which may have to be downloaded first.
     wanted_text: Option<String>,
-    checking: bool,
-    updates: Vec<Model>,
     message: String,
     program: PathBuf,
     window: Option<u32>,
@@ -140,8 +134,6 @@ pub fn run(cfg: Config) -> Result<()> {
     let (tx, rx) = channel();
     let listener = Listener::open()?;
     serve(listener, tx.clone());
-    #[cfg(windows)]
-    models::tidy();
     #[cfg(target_os = "linux")]
     {
         let tx = tx.clone();
@@ -196,8 +188,6 @@ pub fn run(cfg: Config) -> Result<()> {
         download: None,
         wanted: None,
         wanted_text: None,
-        checking: false,
-        updates: Vec::new(),
         message: String::new(),
         program,
         window: None,
@@ -281,7 +271,6 @@ impl Daemon {
                     }
                 }
                 Event::Downloaded(pending, result) => self.downloaded(pending, result),
-                Event::Checked(result) => self.checked(result),
                 Event::Added(result) => self.added(result),
             }
             self.refresh_tray();
@@ -646,22 +635,6 @@ impl Daemon {
                 self.apply(config::load()?)?;
                 self.worker.send(Job::Reload);
             }
-            ("check-updates", _) => {
-                if !self.checking {
-                    self.checking = true;
-                    self.message.clear();
-                    let tx = self.tx.clone();
-                    std::thread::spawn(move || {
-                        let _ = tx.send(Event::Checked(models::check_updates()));
-                    });
-                }
-            }
-            ("install-updates", _) => {
-                self.message.clear();
-                for model in std::mem::take(&mut self.updates) {
-                    self.enqueue(model, None);
-                }
-            }
             ("cancel-download", _) => {
                 self.queue.clear();
                 self.wanted = None;
@@ -855,24 +828,6 @@ impl Daemon {
         self.next_download();
     }
 
-    fn checked(&mut self, result: Result<Updates>) {
-        self.checking = false;
-        self.message = match result {
-            Err(e) => format!("Could not check for updates: {e:#}"),
-            Ok(found) => {
-                let mut lines = Vec::new();
-                for m in &found.changed {
-                    lines.push(format!("Update available: {}", m.label()));
-                }
-                if lines.is_empty() {
-                    lines.push("Your models are the latest versions.".into());
-                }
-                self.updates = found.changed;
-                lines.join("\n")
-            }
-        }
-    }
-
     // ---- what the tray and the settings window show
 
     fn view(&self) -> View {
@@ -896,7 +851,6 @@ impl Daemon {
         if let Some(file) = &self.wanted_text {
             config.text.model = file.clone();
         }
-        let size: u64 = self.updates.iter().map(|m| m.size).sum();
         State {
             config,
             models: models::choices()
@@ -917,8 +871,6 @@ impl Daemon {
                 .download
                 .as_ref()
                 .map_or(String::new(), |d| d.speed.clone()),
-            checking: self.checking,
-            updates: (size > 0).then(|| models::human(size)),
             message: self.message.clone(),
             window: self.window,
         }

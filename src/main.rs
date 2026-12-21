@@ -74,7 +74,7 @@ const COMMANDS: [Entry; 15] = [
     ("quit", "", "Stop the running app"),
     ("last", "", "Print the last transcript"),
     ("devices", "", "List microphones"),
-    ("models", "", "List, switch, or update models"),
+    ("models", "", "List, add, or switch models"),
     (
         "transcribe",
         "FILE",
@@ -88,19 +88,13 @@ const COMMANDS: [Entry; 15] = [
     ("autostart", "STATE", "Start the app at login"),
 ];
 
-const MODEL_COMMANDS: [Entry; 4] = [
+const MODEL_COMMANDS: [Entry; 2] = [
     ("use", "FILE", "Use a model, downloading it first if needed"),
     (
         "add",
         "SOURCE",
         "Use a model of your own: a GGUF, safetensors or whisper.cpp (.bin) file, or the name of \
          a model on Hugging Face, such as nvidia/parakeet-tdt-0.6b-v3",
-    ),
-    ("check", "", "Ask Hugging Face whether newer versions exist"),
-    (
-        "update",
-        "",
-        "Check, then download newer versions of the installed models",
     ),
 ];
 
@@ -288,8 +282,6 @@ fn distance(a: &str, b: &str) -> usize {
 enum ModelCommand {
     Use { file: String },
     Add { source: PathBuf },
-    Check,
-    Update,
 }
 
 fn main() {
@@ -352,8 +344,6 @@ fn run() -> Result<()> {
         ["models", "add"] => model_command(Some(ModelCommand::Add {
             source: value.into(),
         })),
-        ["models", "check"] => model_command(Some(ModelCommand::Check)),
-        ["models", "update"] => model_command(Some(ModelCommand::Update)),
         ["transcribe"] => {
             let audio = audio::read_wav(&PathBuf::from(value))?;
             let (heard, text) = worker::transcribe_file(&config::load()?, &audio)?;
@@ -447,27 +437,6 @@ fn model_command(action: Option<ModelCommand>) -> Result<()> {
             };
             println!("added {}", model.label());
             return model_command(Some(ModelCommand::Use { file: model.file }));
-        }
-        Some(ModelCommand::Check) => {
-            let found = models::check_updates()?;
-            for m in &found.changed {
-                println!("update available: {}", m.label());
-            }
-            if found.changed.is_empty() {
-                println!("your models are the latest versions");
-            }
-        }
-        Some(ModelCommand::Update) => {
-            let found = models::check_updates()?;
-            if found.changed.is_empty() {
-                println!("your models are the latest versions");
-            }
-            for m in &found.changed {
-                fetch(m)?;
-            }
-            if !found.changed.is_empty() && daemon::running() {
-                return tell("reload");
-            }
         }
     }
     Ok(())

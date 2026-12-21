@@ -833,36 +833,29 @@ impl App {
                 });
             });
         });
-        card(ui, p, |card| {
-            if let Some((label, percent)) = self.state.download.clone() {
-                let hint = match percent {
-                    100 => "Almost done...".to_string(),
-                    _ => format!("{percent}%  {}", self.state.speed),
-                };
-                card.row(&format!("Downloading {label}"), &hint, |ui| {
-                    if ui.button("Cancel").clicked() {
-                        self.tell("cancel-download");
-                    }
-                    let bar = egui::ProgressBar::new(f32::from(percent) / 100.0);
-                    ui.add(bar.desired_width(140.0).desired_height(6.0));
-                });
-            }
-            let message = match self.state.message.as_str() {
-                "" => "Only checked when you ask.".to_string(),
-                message => message.replace('\n', " "),
-            };
-            card.row("Model updates", &message, |ui| {
-                let (label, command) = match (&self.state.updates, self.state.checking) {
-                    (Some(size), _) => (format!("Install ({size})"), "install-updates"),
-                    (None, true) => ("Checking...".into(), ""),
-                    (None, false) => ("Check now".into(), "check-updates"),
-                };
-                let button = Button::new(label);
-                if ui.add_enabled(!command.is_empty(), button).clicked() {
-                    self.tell(command);
+        if self.state.download.is_some() || !self.state.message.is_empty() {
+            card(ui, p, |card| {
+                if let Some((label, percent)) = self.state.download.clone() {
+                    let hint = match percent {
+                        100 => "Almost done...".to_string(),
+                        _ => format!("{percent}%  {}", self.state.speed),
+                    };
+                    card.row(&format!("Downloading {label}"), &hint, |ui| {
+                        if ui.button("Cancel").clicked() {
+                            self.tell("cancel-download");
+                        }
+                        let bar = egui::ProgressBar::new(f32::from(percent) / 100.0);
+                        ui.add(bar.desired_width(140.0).desired_height(6.0));
+                    });
+                }
+                let message = self.state.message.replace('\n', " ");
+                if !message.is_empty() {
+                    card.wide(|ui| {
+                        ui.label(RichText::new(message).small().color(p.weak));
+                    });
                 }
             });
-        });
+        }
         card(ui, p, |card| {
             let model = &mut self.draft.model;
             card.switch(

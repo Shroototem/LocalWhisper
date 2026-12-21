@@ -1,4 +1,4 @@
-//! Which models exist, which are installed, downloads, and the manual update check.
+//! Which models exist, which are installed, and downloads.
 //! Nothing here touches the network unless a file is missing or the user asks.
 
 use crate::{convert, gguf, hub, paths, text};
@@ -85,8 +85,9 @@ impl Part {
         let target = folder.join(format!("{}.{:.8}.part", self.name(), self.sha256));
         let mut out = OpenOptions::new()
             .create(true)
-            .append(true)
-            .read(true)
+            // Not `append`: Windows would not let go of what is already there.
+            .write(true)
+            .truncate(false)
             .open(&target)?;
         let mut done = out.metadata()?.len();
         if done > self.size || self.sha256.is_empty() {
@@ -332,7 +333,8 @@ pub fn human(bytes: u64) -> String {
     }
 }
 
-fn builtin() -> Vec<Model> {
+/// What the app can download by itself.
+fn catalog() -> Vec<Model> {
     let m = |repo: &str, file: &str, size, sha: &str| Model {
         repo: repo.into(),
         file: file.into(),
@@ -360,27 +362,6 @@ fn builtin() -> Vec<Model> {
             "cd70221bebaee0503e0f6717e174250cd7825aa88438b3aabec9ad55731d9bb1",
         ),
     ]
-}
-
-fn catalog_path() -> PathBuf {
-    paths::models().join("catalog.json")
-}
-
-/// Built-in entries, refreshed by whatever the last manual check found.
-fn catalog() -> Vec<Model> {
-    let mut all = builtin();
-    let found: Vec<Model> = fs::read(catalog_path())
-        .ok()
-        .and_then(|b| serde_json::from_slice(&b).ok())
-        .unwrap_or_default();
-    for model in found.into_iter().filter(|m| is_plain_name(&m.file)) {
-        match all.iter_mut().find(|m| m.file == model.file) {
-            Some(old) => *old = model,
-            // An earlier version of the app offered more models.
-            None => {}
-        }
-    }
-    all
 }
 
 /// File names come from the network and from users; never let one leave `models/`.
@@ -545,48 +526,8 @@ fn place(file: &str, write: impl FnOnce(&Path) -> Result<()>) -> Result<()> {
     fs::create_dir_all(paths::models())?;
     let part = paths::models().join(format!("{file}.part"));
     write(&part)
-        .and_then(|_| replace(&part, &paths::models().join(file)))
+        .and_then(|_| Ok(fs::rename(&part, paths::models().join(file))?))
         .inspect_err(|_| drop(fs::remove_file(&part)))
-}
-
-#[cfg(target_os = "linux")]
-fn replace(new: &Path, old: &Path) -> Result<()> {
-    Ok(fs::rename(new, old)?)
-}
-
-/// Windows does not let go of a model that is loaded, but it can get another name meanwhile.
-#[cfg(windows)]
-fn replace(new: &Path, old: &Path) -> Result<()> {
-    if fs::rename(new, old).is_ok() {
-        return Ok(());
-    }
-    let mut aside = old.as_os_str().to_owned();
-    aside.push(OLD);
-    let aside = PathBuf::from(aside);
-    let _ = fs::remove_file(&aside);
-    fs::rename(old, &aside).with_context(|| format!("{} is in use", old.display()))?;
-    if let Err(e) = fs::rename(new, old) {
-        let _ = fs::rename(&aside, old);
-        return Err(e.into());
-    }
-    Ok(())
-}
-
-#[cfg(windows)]
-const OLD: &str = ".replaced";
-
-/// Delete the models that were still loaded when a newer version came. Call this before loading any.
-#[cfg(windows)]
-pub fn tidy() {
-    for file in fs::read_dir(paths::models())
-        .into_iter()
-        .flatten()
-        .flatten()
-    {
-        if file.file_name().to_string_lossy().ends_with(OLD) {
-            let _ = fs::remove_file(file.path());
-        }
-    }
 }
 
 fn converted(source: &Path, file: &str, name: &str) -> Result<Model> {
@@ -626,7 +567,7 @@ fn sha256(path: &Path) -> Result<String> {
     }
 }
 
-/// Download a model. An existing file stays usable until the new one is complete.
+/// Download a model. The files only get their names when all of it is there.
 pub fn download(
     model: &Model,
     cancel: &AtomicBool,
@@ -666,7 +607,7 @@ pub fn download(
     ensure!(names.len() == arrived.len(), "an odd number of files");
     // The first one last, because it is the one that counts.
     for (path, name) in arrived.iter().zip(&names).rev() {
-        replace(path, &folder.join(name))?;
+        fs::rename(path, folder.join(name))?;
     }
     if converts {
         let name = model.file.trim_end_matches(".gguf");
@@ -675,46 +616,6 @@ pub fn download(
         result?;
     }
     Ok(())
-}
-
-#[derive(Default, Debug)]
-pub struct Updates {
-    /// Installed files with a different version upstream.
-    pub changed: Vec<Model>,
-}
-
-/// Ask Hugging Face what is current. Only ever called on the user's request.
-pub fn check_updates() -> Result<Updates> {
-    let mut remote = Vec::new();
-    for repo in [COHERE_REPO, VAD_REPO, EDITOR_REPO] {
-        let files = hub::files(repo)?.into_iter();
-        let files = files.filter(|f| is_plain_name(&f.path) && !f.sha256.is_empty());
-        remote.extend(files.map(|f| Model {
-            repo: repo.into(),
-            file: f.path,
-            size: f.size,
-            sha256: f.sha256,
-            parts: Vec::new(),
-        }));
-    }
-    let known = catalog();
-    let current: Vec<Model> = remote
-        .into_iter()
-        .filter(|m| known.iter().any(|k| k.file == m.file))
-        .collect();
-    if current.is_empty() {
-        bail!("the model list came back empty");
-    }
-    let mut updates = Updates::default();
-    for model in &current {
-        if model.installed() {
-            if sha256(&model.path())? != model.sha256 {
-                updates.changed.push(model.clone());
-            }
-        }
-    }
-    fs::write(catalog_path(), serde_json::to_vec_pretty(&current)?)?;
-    Ok(updates)
 }
 
 #[cfg(test)]

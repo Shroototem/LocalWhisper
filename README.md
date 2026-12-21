@@ -70,9 +70,7 @@ For other languages, add a Whisper model of your own, see below.
 
 The lists show a readable name, then the exact one with its quantization. A model that is missing is
 downloaded when you pick it, and the settings show how far it is and how fast. The trash icon next to
-a model deletes it, once you picked another one. The app never looks for updates on its own, only
-when you press "Check now" in the settings or run `./localwhisper models check`. All model files are
-checksum-verified.
+a model deletes it, once you picked another one. All model files are checksum-verified.
 
 The first time a model is used after an update of the app or the graphics driver, loading it takes
 longer: about 20 seconds for each of the two.
