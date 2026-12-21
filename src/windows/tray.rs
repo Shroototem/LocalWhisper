@@ -333,7 +333,11 @@ unsafe extern "system" fn changed(
     _: u32,
     _: u32,
 ) {
-    if !of_the_taskbar(window) {
+    let mut process = 0;
+    // SAFETY: the pointer is valid.
+    unsafe { GetWindowThreadProcessId(window, Some(&mut process)) };
+    // The window of the icon can be reported in spite of WINEVENT_SKIPOWNPROCESS.
+    if process != std::process::id() && !of_the_taskbar(window) {
         LAST.set(window);
     }
 }
