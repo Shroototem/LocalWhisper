@@ -10,8 +10,7 @@ use llama_cpp_sys_2 as ggml;
 use serde_json::Value as Json;
 use std::collections::{BTreeMap, HashMap};
 use std::fs::File;
-use std::io::{BufWriter, Write};
-use std::os::unix::fs::FileExt;
+use std::io::{BufWriter, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 
 type Values = Vec<(String, Value)>;
@@ -151,19 +150,22 @@ fn sources(picked: &Path) -> Result<BTreeMap<String, Source>> {
         let mut parts: Vec<_> = parts.values().filter_map(Json::as_str).collect();
         parts.sort();
         parts.dedup();
-        ensure!(!parts.iter().any(|p| p.contains('/')), "an odd file list");
+        ensure!(
+            !parts.iter().any(|p| p.contains(['/', '\\', ':'])),
+            "an odd file list"
+        );
         files = parts.iter().map(|part| folder.join(part)).collect();
     }
     let mut all = BTreeMap::new();
     for path in files {
-        let file = File::open(&path).with_context(|| format!("opening {}", path.display()))?;
+        let mut file = File::open(&path).with_context(|| format!("opening {}", path.display()))?;
         let size = file.metadata()?.len();
         let mut length = [0; 8];
-        file.read_exact_at(&mut length, 0)?;
+        read_at(&mut file, &mut length, 0)?;
         let length = u64::from_le_bytes(length);
         ensure!(length < 100_000_000 && length < size, "the file is damaged");
         let mut header = vec![0; length as usize];
-        file.read_exact_at(&mut header, 8)?;
+        read_at(&mut file, &mut header, 8)?;
         let header: BTreeMap<String, Json> = serde_json::from_slice(&header)?;
         for (name, info) in header
             .into_iter()
@@ -189,10 +191,15 @@ fn sources(picked: &Path) -> Result<BTreeMap<String, Source>> {
     Ok(all)
 }
 
+fn read_at(file: &mut File, buffer: &mut [u8], start: u64) -> std::io::Result<()> {
+    file.seek(SeekFrom::Start(start))?;
+    file.read_exact(buffer)
+}
+
 impl Source {
     fn read(&self) -> Result<Vec<f32>> {
         let mut raw = vec![0; self.bytes as usize];
-        File::open(&self.file)?.read_exact_at(&mut raw, self.start)?;
+        read_at(&mut File::open(&self.file)?, &mut raw, self.start)?;
         let count: u64 = self.shape.iter().product();
         let width = if self.format == "F32" { 4 } else { 2 };
         ensure!(count * width == self.bytes, "the file is damaged");

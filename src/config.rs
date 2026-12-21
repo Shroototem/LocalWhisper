@@ -5,7 +5,28 @@ use serde_json::Value as Json;
 use std::collections::BTreeMap;
 use toml_edit::{DocumentMut, Item, TableLike, Value, table};
 
-const DEFAULT: &str = include_str!("config.default.toml");
+/// The settings file of a fresh start.
+fn default() -> String {
+    let text = include_str!("config.default.toml");
+    if cfg!(target_os = "linux") {
+        return text.into();
+    }
+    // What is different on Windows.
+    [
+        ("./localwhisper reload", "localwhisper.exe reload"),
+        ("Meta+Space", "Win+Space"),
+        (
+            "# Shift+Insert works in terminals as well as normal apps. Alternative: \"Ctrl+V\".",
+            "# Ctrl+V works nearly everywhere. Alternatives: \"Shift+Insert\", \"Ctrl+Shift+V\".",
+        ),
+        ("paste_keys = \"Shift+Insert\"", "paste_keys = \"Ctrl+V\""),
+        ("\n", "\r\n"),
+    ]
+    .iter()
+    .fold(text.into(), |text: String, (old, new)| {
+        text.replace(old, new)
+    })
+}
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(deny_unknown_fields)]
@@ -83,7 +104,7 @@ pub struct Toggle {
 
 /// User settings laid over the defaults, so a partial or older file keeps working.
 fn parse(user: &str) -> Result<Config> {
-    let mut merged: DocumentMut = DEFAULT.parse()?;
+    let mut merged: DocumentMut = default().parse()?;
     let mut user: DocumentMut = user.parse()?;
     // Settings of earlier versions.
     for (section, old) in [("model", "translate"), ("text", "replace_prompt")] {
@@ -116,7 +137,7 @@ pub fn preset() -> Config {
 pub fn load() -> Result<Config> {
     let path = paths::config();
     if !path.exists() {
-        std::fs::write(&path, DEFAULT).with_context(|| format!("writing {}", path.display()))?;
+        std::fs::write(&path, default()).with_context(|| format!("writing {}", path.display()))?;
     }
     let text =
         std::fs::read_to_string(&path).with_context(|| format!("reading {}", path.display()))?;
@@ -194,7 +215,7 @@ mod tests {
     #[test]
     fn saving_survives_any_layout() {
         for text in [
-            DEFAULT,
+            &default(),
             "",
             "[audio]\nsounds = false",
             "[model]\nvocabulary = [\n  \"a\",\n  \"b\",\n]\n[audio]\nsounds = false",

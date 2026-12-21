@@ -3,8 +3,8 @@
 
 use super::hotkey::from_x11;
 use super::{Layout, connect};
-use crate::capture::{Pressed, is_modifier};
-use crate::keys;
+use crate::capture::is_modifier;
+use crate::keys::{self, Pressed};
 use anyhow::{Result, ensure};
 use x11rb::connection::Connection;
 use x11rb::protocol::Event;

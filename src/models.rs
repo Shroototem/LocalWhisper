@@ -545,8 +545,48 @@ fn place(file: &str, write: impl FnOnce(&Path) -> Result<()>) -> Result<()> {
     fs::create_dir_all(paths::models())?;
     let part = paths::models().join(format!("{file}.part"));
     write(&part)
-        .and_then(|_| Ok(fs::rename(&part, paths::models().join(file))?))
+        .and_then(|_| replace(&part, &paths::models().join(file)))
         .inspect_err(|_| drop(fs::remove_file(&part)))
+}
+
+#[cfg(target_os = "linux")]
+fn replace(new: &Path, old: &Path) -> Result<()> {
+    Ok(fs::rename(new, old)?)
+}
+
+/// Windows does not let go of a model that is loaded, but it can get another name meanwhile.
+#[cfg(windows)]
+fn replace(new: &Path, old: &Path) -> Result<()> {
+    if fs::rename(new, old).is_ok() {
+        return Ok(());
+    }
+    let mut aside = old.as_os_str().to_owned();
+    aside.push(OLD);
+    let aside = PathBuf::from(aside);
+    let _ = fs::remove_file(&aside);
+    fs::rename(old, &aside).with_context(|| format!("{} is in use", old.display()))?;
+    if let Err(e) = fs::rename(new, old) {
+        let _ = fs::rename(&aside, old);
+        return Err(e.into());
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
+const OLD: &str = ".replaced";
+
+/// Delete the models that were still loaded when a newer version came. Call this before loading any.
+#[cfg(windows)]
+pub fn tidy() {
+    for file in fs::read_dir(paths::models())
+        .into_iter()
+        .flatten()
+        .flatten()
+    {
+        if file.file_name().to_string_lossy().ends_with(OLD) {
+            let _ = fs::remove_file(file.path());
+        }
+    }
 }
 
 fn converted(source: &Path, file: &str, name: &str) -> Result<Model> {
@@ -626,7 +666,7 @@ pub fn download(
     ensure!(names.len() == arrived.len(), "an odd number of files");
     // The first one last, because it is the one that counts.
     for (path, name) in arrived.iter().zip(&names).rev() {
-        fs::rename(path, folder.join(name))?;
+        replace(path, &folder.join(name))?;
     }
     if converts {
         let name = model.file.trim_end_matches(".gguf");

@@ -41,7 +41,7 @@ pub fn run(rx: Channel<Show>, mut pill: Pill) -> Result<()> {
             surface = Some(Surface::open(&conn, screen, scale)?);
         }
         while conn.poll_for_event()?.is_some() {}
-        match (pill.frame(scale), &surface) {
+        match (pill.frame(scale as f32), &surface) {
             (Frame::New(picture), Some(surface)) => surface.draw(&conn, &picture.data)?,
             (Frame::Gone, _) => {
                 if let Some(surface) = surface.take() {

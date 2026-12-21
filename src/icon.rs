@@ -22,6 +22,17 @@ impl Picture {
         Self { width, data }
     }
 
+    /// Not premultiplied, as icons are handed over.
+    pub fn straight(&self) -> impl Iterator<Item = [u8; 4]> {
+        self.data.chunks_exact(4).map(|p| {
+            let straight = |c: u8| match p[3] {
+                0 => 0,
+                a => ((u32::from(c) * 255 + u32::from(a) / 2) / u32::from(a)).min(255) as u8,
+            };
+            [straight(p[0]), straight(p[1]), straight(p[2]), p[3]]
+        })
+    }
+
     /// Paint a rectangle with corners of radius `r`, smoothed at the edges. With `line`, only its
     /// outline that wide. `color` gives the RGBA at a point.
     pub fn rounded(

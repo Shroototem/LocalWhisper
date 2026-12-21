@@ -7,14 +7,31 @@ pub const CTRL: i32 = 0x0400_0000;
 pub const ALT: i32 = 0x0800_0000;
 pub const META: i32 = 0x1000_0000;
 pub const KEYPAD: i32 = 0x2000_0000;
-const MODIFIERS: [(&str, i32); 4] = [
-    ("Meta", META),
-    ("Ctrl", CTRL),
-    ("Alt", ALT),
-    ("Shift", SHIFT),
-];
+/// What the key with the logo is called.
+const LOGO: &str = if cfg!(windows) { "Win" } else { "Meta" };
+const MODIFIERS: [(&str, i32); 4] = [(LOGO, META), ("Ctrl", CTRL), ("Alt", ALT), ("Shift", SHIFT)];
 
-/// Name, Qt key code, X keysym. Letters, digits and function keys are worked out instead.
+/// What the dictation key and Esc do.
+pub enum Key {
+    Down,
+    Up,
+    Cancel,
+}
+
+/// What is pressed, as it would be written in config.toml.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Pressed {
+    /// Only modifiers so far, if any: "Meta+".
+    Waiting(String),
+    /// Pressed and let go again.
+    Done(String),
+    /// Not a key that can be a shortcut.
+    Unusable,
+    Cancelled,
+}
+
+/// Name, Qt key code, X keysym. Letters, digits and function keys are worked out instead. What
+/// Windows calls them is in windows/keys.rs.
 const KEYS: &[(&str, i32, u32)] = &[
     ("Space", 0x20, 0x20),
     ("Plus", 0x2b, 0x2b),
@@ -103,14 +120,16 @@ pub fn parse(combo: &str) -> Result<(i32, Trigger)> {
     }
     match main {
         Some(trigger) => Ok((modifiers, trigger)),
-        None => bail!("hotkey \"{combo}\" needs a key besides modifiers, for example Meta+Space"),
+        None => bail!("hotkey \"{combo}\" needs a key besides modifiers, for example {LOGO}+Space"),
     }
 }
 
 /// `name` is in lower case.
 fn trigger(name: &str) -> Option<Trigger> {
     if let Some(n) = name.strip_prefix("button").and_then(|n| n.parse().ok()) {
-        return (3..=27).contains(&n).then_some(Trigger::Button(n));
+        // Windows knows five buttons.
+        let last = if cfg!(windows) { 5 } else { 27 };
+        return (3..=last).contains(&n).then_some(Trigger::Button(n));
     }
     if let Some(n) = name.strip_prefix('f').and_then(|n| n.parse::<i32>().ok()) {
         return (1..=35)
@@ -137,7 +156,7 @@ fn trigger(name: &str) -> Option<Trigger> {
     Some(Trigger::Key(key.1))
 }
 
-fn upper(c: char) -> char {
+pub fn upper(c: char) -> char {
     let mut upper = c.to_uppercase();
     match (upper.next(), upper.next()) {
         (Some(u), None) => u,
@@ -145,7 +164,16 @@ fn upper(c: char) -> char {
     }
 }
 
+/// The name in `KEYS` of a Qt key code.
+#[cfg(windows)]
+pub fn known(code: i32) -> Option<&'static str> {
+    let mut keys = KEYS.iter();
+    keys.find(|(_, known, _)| *known == code)
+        .map(|(name, ..)| *name)
+}
+
 /// The name of a key that was pressed, or `None` when KDE cannot use it.
+#[cfg(target_os = "linux")]
 pub fn name_of(keysym: u32) -> Option<String> {
     if let Some((name, ..)) = KEYS.iter().find(|(.., sym)| *sym == keysym) {
         return Some(name.to_string());
@@ -163,6 +191,7 @@ pub fn name_of(keysym: u32) -> Option<String> {
 }
 
 /// The X keysym of a Qt key code.
+#[cfg(target_os = "linux")]
 pub fn keysym(code: i32) -> u32 {
     if let Some((.., sym)) = KEYS.iter().find(|(_, known, _)| *known == code) {
         return *sym;
@@ -190,12 +219,13 @@ pub fn label(combo: &str) -> Vec<String> {
             format!("Mouse button {}", &name[6..])
         }
         "plus" => "+".into(),
+        "meta" | "super" if cfg!(windows) => LOGO.into(),
         _ => part.to_string(),
     };
     combo.split('+').map(str::trim).map(nice).collect()
 }
 
-#[cfg(test)]
+#[cfg(all(test, target_os = "linux"))]
 mod tests {
     use super::*;
 

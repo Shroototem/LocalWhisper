@@ -194,7 +194,12 @@ fn serve(
 ) -> Result<()> {
     let backend = backend()?;
     let layers = if use_gpu { 999 } else { 0 };
-    let params = LlamaModelParams::default().with_n_gpu_layers(layers);
+    let mut params = LlamaModelParams::default().with_n_gpu_layers(layers);
+    if cfg!(windows) && !use_gpu {
+        // Not even for the parts of the work that need no layers there. This setting is the way out
+        // if a graphics driver crashes.
+        params = params.with_devices(&[])?;
+    }
     let model = LlamaModel::load_from_file(backend, path, &params)?;
     let mut session = Session::new(backend, &model, style)?;
     // This compiles the GPU programs now, not in the middle of a dictation. It also shows whether

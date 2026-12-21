@@ -3,16 +3,16 @@
 use crate::paths;
 use anyhow::{Context, Result};
 use std::io::Write;
-use std::os::unix::fs::OpenOptionsExt;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 pub fn add(text: &str, raw: &str) -> Result<()> {
     let time = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs();
-    let mut file = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .mode(0o600)
-        .open(paths::history())?;
+    let mut options = std::fs::OpenOptions::new();
+    options.create(true).append(true);
+    // On Windows the user's folders are closed to others anyway.
+    #[cfg(target_os = "linux")]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    let mut file = options.open(paths::history())?;
     writeln!(
         file,
         "{}",

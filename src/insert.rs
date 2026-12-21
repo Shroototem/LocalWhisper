@@ -246,6 +246,11 @@ fn press(device: &mut VirtualDevice, keys: &[KeyCode]) -> Result<()> {
     Ok(())
 }
 
+/// Before the process ends: no key stays down.
+pub fn let_go() {
+    x11::keyboard::let_go();
+}
+
 /// Whether these settings can work.
 pub fn check(cfg: &Insert) -> Result<()> {
     parse_keys(&cfg.paste_keys).map(drop)

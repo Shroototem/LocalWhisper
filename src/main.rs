@@ -1,29 +1,46 @@
+#![cfg_attr(windows, windows_subsystem = "windows")]
+
 mod audio;
+#[cfg_attr(windows, path = "windows/autostart.rs")]
 mod autostart;
+#[cfg_attr(windows, path = "windows/capture.rs")]
 mod capture;
 mod config;
 mod convert;
 mod daemon;
+#[cfg_attr(windows, path = "windows/desktop.rs")]
+mod desktop;
 mod editor;
 mod gguf;
 mod history;
+#[cfg_attr(windows, path = "windows/hotkey.rs")]
 mod hotkey;
 mod hub;
+#[cfg_attr(windows, path = "windows/hush.rs")]
 mod hush;
 mod icon;
+#[cfg_attr(windows, path = "windows/insert.rs")]
 mod insert;
 mod keys;
 mod look;
 mod models;
 mod overlay;
 mod paths;
+#[cfg_attr(windows, path = "windows/pick.rs")]
 mod pick;
+#[cfg(any(windows, test))]
+mod resample;
 mod settings;
+#[cfg_attr(windows, path = "windows/socket.rs")]
+mod socket;
 mod stt;
 mod supervisor;
 mod text;
 mod tray;
+#[cfg(windows)]
+mod windows;
 mod worker;
+#[cfg(target_os = "linux")]
 mod x11;
 
 use anyhow::{Result, anyhow};
@@ -287,11 +304,20 @@ fn main() {
 /// if one of its threads, or one of ours, is still drawing or compiling.
 fn quit(code: i32) -> ! {
     let _ = std::io::stdout().flush();
+    #[cfg(windows)]
+    windows::end(code);
     // SAFETY: takes no pointers and does not return.
-    unsafe { libc::_exit(code) }
+    #[cfg(target_os = "linux")]
+    unsafe {
+        libc::_exit(code)
+    }
 }
 
 fn run() -> Result<()> {
+    #[cfg(windows)]
+    if std::env::args_os().len() > 1 {
+        windows::use_terminal();
+    }
     let Some((command, value)) = parse(std::env::args_os().skip(1)) else {
         if !supervisor::is_child() {
             quit(supervisor::run()?);
@@ -351,6 +377,11 @@ fn run() -> Result<()> {
 }
 
 fn tell(command: &str) -> Result<()> {
+    // Windows trusts this process with that, because the user has just started it.
+    #[cfg(windows)]
+    if command == "settings" {
+        windows::let_come_forward(u32::MAX);
+    }
     match daemon::send(command)?.as_str() {
         "" | "ok" => {}
         answer => println!("{answer}"),

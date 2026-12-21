@@ -8,9 +8,11 @@ pub fn root() -> PathBuf {
     if let Some(home) = std::env::var_os("LOCALWHISPER_HOME") {
         return home.into();
     }
-    let exe = std::env::current_exe()
-        .and_then(|p| p.canonicalize())
-        .unwrap_or_else(|_| PathBuf::from("."));
+    let exe = std::env::current_exe();
+    // Windows would turn it into a kind of path that not every program understands.
+    #[cfg(target_os = "linux")]
+    let exe = exe.and_then(|p| p.canonicalize());
+    let exe = exe.unwrap_or_else(|_| PathBuf::from("."));
     exe.ancestors()
         .skip(1)
         .find(|dir| dir.join("models").is_dir())
@@ -32,10 +34,12 @@ pub fn history() -> PathBuf {
 }
 
 /// What to give back to KDE, see hotkey.rs.
+#[cfg(target_os = "linux")]
 pub fn borrowed() -> PathBuf {
     root().join("borrowed.json")
 }
 
+#[cfg(target_os = "linux")]
 pub fn socket() -> PathBuf {
     runtime().join("localwhisper.sock")
 }
@@ -45,7 +49,7 @@ pub fn hushed() -> PathBuf {
     runtime().join("localwhisper-hushed.json")
 }
 
-/// Emptied at logout, like the sound server's own state.
+/// On Linux it is emptied at logout, like the sound server's own state.
 fn runtime() -> PathBuf {
     std::env::var_os("XDG_RUNTIME_DIR")
         .map(PathBuf::from)

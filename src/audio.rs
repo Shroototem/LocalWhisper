@@ -1,8 +1,8 @@
-//! Microphone capture at 16 kHz mono (the sound server resamples) and short cue sounds.
+//! Microphone capture at 16 kHz mono (on Linux the sound server resamples) and short cue sounds.
 
 use anyhow::{Context, Result, anyhow, bail};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
-use cpal::{BufferSize, HostId, StreamConfig};
+use cpal::{BufferSize, StreamConfig};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -22,8 +22,14 @@ impl Level {
     }
 }
 
+#[cfg(windows)]
 fn host() -> Result<cpal::Host> {
-    cpal::host_from_id(HostId::PulseAudio)
+    Ok(cpal::default_host())
+}
+
+#[cfg(target_os = "linux")]
+fn host() -> Result<cpal::Host> {
+    cpal::host_from_id(cpal::HostId::PulseAudio)
         .or_else(|_| Ok::<_, cpal::Error>(cpal::default_host()))
         .context("no audio system found")
 }
@@ -60,15 +66,25 @@ impl Recorder {
     pub fn start(device: &str, level: Level) -> Result<Self> {
         let device = input_device(device)?;
         let samples = Arc::new(Mutex::new(Vec::with_capacity(RATE as usize * 60)));
+        #[cfg(target_os = "linux")]
         let config = StreamConfig {
             channels: 1,
             sample_rate: RATE,
             buffer_size: BufferSize::Fixed(RATE / 50),
         };
+        #[cfg(windows)]
+        let config = device
+            .default_input_config()
+            .context("the microphone cannot be used")?
+            .config();
+        #[cfg(windows)]
+        let mut resampler = crate::resample::Resampler::new(config.sample_rate, config.channels);
         let (buf, lvl) = (samples.clone(), level.clone());
         let stream = device.build_input_stream(
             config,
             move |data: &[f32], _: &_| {
+                #[cfg(windows)]
+                let data = &resampler.push(data)[..];
                 buf.lock().unwrap().extend_from_slice(data);
                 // Map roughly -55..-15 dBFS onto 0..1 so normal speech fills the meter.
                 let power = data.iter().map(|s| s * s).sum::<f32>() / data.len().max(1) as f32;

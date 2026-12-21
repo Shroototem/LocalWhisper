@@ -4,8 +4,7 @@
 
 use super::{Layout, connect};
 use crate::daemon;
-use crate::hotkey::Key;
-use crate::keys::{self, Trigger};
+use crate::keys::{self, Key, Trigger};
 use anyhow::{Result, ensure};
 use std::sync::{Arc, Mutex};
 use x11rb::connection::{Connection, RequestConnection};

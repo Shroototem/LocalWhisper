@@ -4,7 +4,7 @@
 //! itself. So this listens to the keyboard and mouse directly, on the window's own Wayland
 //! connection, and asks KDE to hold its shortcuts back meanwhile. X11 has its own way, in x11/.
 
-use crate::keys::{self, ALT, CTRL, META, SHIFT};
+use crate::keys::{self, ALT, CTRL, META, Pressed, SHIFT};
 use crate::x11;
 use anyhow::{Context, Result, bail};
 use raw_window_handle::{HasDisplayHandle, HasWindowHandle, RawDisplayHandle, RawWindowHandle};
@@ -22,18 +22,6 @@ const LEFT: u32 = 0x110;
 const RIGHT: u32 = 0x111;
 const MIDDLE: u32 = 0x112;
 const ESC: u32 = 0xff1b;
-
-/// What is pressed, as it would be written in config.toml.
-#[derive(Clone, Debug, PartialEq)]
-pub enum Pressed {
-    /// Only modifiers so far, if any: "Meta+".
-    Waiting(String),
-    /// Pressed and let go again.
-    Done(String),
-    /// Not a key that can be a shortcut.
-    Unusable,
-    Cancelled,
-}
 
 pub enum Capture {
     Wayland(Box<Wayland>),

@@ -6,7 +6,7 @@
 //! button becomes F19, and F19 the shortcut. That, and any shortcut taken over from another
 //! program, is only borrowed: `borrowed.json` says what to put back.
 
-use crate::keys::{self, Trigger};
+use crate::keys::{self, Key, Trigger};
 use crate::paths;
 use crate::x11;
 use anyhow::{Context, Result, bail, ensure};
@@ -52,12 +52,6 @@ type Holder = (
     Vec<i32>,
     Vec<i32>,
 );
-
-pub enum Key {
-    Down,
-    Up,
-    Cancel,
-}
 
 pub enum Hotkeys {
     Kde(Kde),

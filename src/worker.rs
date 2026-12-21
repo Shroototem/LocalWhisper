@@ -203,7 +203,10 @@ impl State {
         self.editor = None;
         llama_cpp_sys_2::shaders::free();
         // Otherwise the C library keeps much of it for later use.
-        unsafe { libc::malloc_trim(0) };
+        #[cfg(target_os = "linux")]
+        unsafe {
+            libc::malloc_trim(0)
+        };
         eprintln!("unloaded the voice and text models");
     }
 

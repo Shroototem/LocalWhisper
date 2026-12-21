@@ -1,10 +1,11 @@
 //! The settings window. It runs as its own process, talks to the app over the command socket, and
 //! applies every change at once.
 
-use crate::capture::{Capture, Pressed};
+use crate::capture::Capture;
 use crate::config::{Config, Method};
 use crate::daemon::{self, Choice, State};
 use crate::hub::{self, Offer};
+use crate::keys::Pressed;
 use crate::look::{self, Palette, card};
 use crate::models::Kind;
 use crate::{audio, autostart, editor, keys, pick, stt};
@@ -34,11 +35,23 @@ pub fn run() -> Result<()> {
             crate::quit(0);
         }
     });
+    let viewport = ViewportBuilder::default()
+        .with_app_id("localwhisper")
+        .with_inner_size(SIZE)
+        .with_min_inner_size([620.0, 380.0]);
+    // Linux takes it from the desktop entry.
+    #[cfg(windows)]
+    let viewport = {
+        let size = 64;
+        let pixels = crate::icon::draw(size, crate::icon::Look::Ready);
+        viewport.with_icon(egui::IconData {
+            rgba: pixels.straight().flatten().collect(),
+            width: size,
+            height: size,
+        })
+    };
     let options = eframe::NativeOptions {
-        viewport: ViewportBuilder::default()
-            .with_app_id("localwhisper")
-            .with_inner_size(SIZE)
-            .with_min_inner_size([620.0, 380.0]),
+        viewport,
         ..Default::default()
     };
     eframe::run_native(
@@ -927,7 +940,11 @@ impl App {
             );
             card.row(
                 "Paste with",
-                "Shift+Insert also works in terminals.",
+                if cfg!(windows) {
+                    "Ctrl+V works nearly everywhere."
+                } else {
+                    "Shift+Insert also works in terminals."
+                },
                 |ui| {
                     combo("paste_keys", &insert.paste_keys).show_ui(ui, |ui| {
                         for keys in ["Shift+Insert", "Ctrl+V", "Ctrl+Shift+V"] {

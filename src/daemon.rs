@@ -2,19 +2,19 @@
 
 use crate::audio::{self, Cue, Level, Recorder};
 use crate::config::{self, Config};
-use crate::hotkey::{Hotkeys, Key};
+use crate::hotkey::Hotkeys;
 use crate::hush::Hush;
+use crate::keys::Key;
 use crate::models::{self, Kind, Model, Updates, VAD_FILE};
 use crate::overlay::{Overlay, Show};
-use crate::tray::{self, Action, Tray, View};
+use crate::socket::{self, Listener};
+use crate::tray::{self, Action, View};
 use crate::worker::{Job, KeyState, Outcome, Report, Worker};
-use crate::{autostart, history, insert, paths, stt, x11};
+use crate::{autostart, desktop, history, insert, stt};
 use anyhow::{Context, Result, bail};
-use ksni::blocking::Handle;
 use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
 use std::io::{BufRead, BufReader, Write};
-use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::PathBuf;
 use std::process::{ChildStdin, Stdio};
 use std::sync::Arc;
@@ -38,6 +38,8 @@ enum Event {
     Checked(Result<Updates>),
     /// A model of the user's own was copied into the folder.
     Added(Result<Model>),
+    /// Asked for by the system. On Windows that comes from the tray icon's window.
+    #[cfg(target_os = "linux")]
     Quit,
 }
 
@@ -109,7 +111,7 @@ struct Daemon {
     key_down: bool,
     level: Level,
     overlay: Overlay,
-    tray: Option<Handle<Tray>>,
+    tray: Option<tray::Icon>,
     shown: View,
     hotkeys: Option<Hotkeys>,
     worker: Worker,
@@ -136,8 +138,11 @@ pub fn run(cfg: Config) -> Result<()> {
     // Resolved once: after a rebuild this path leads to the new program.
     let program = std::env::current_exe()?;
     let (tx, rx) = channel();
-    let listener = listen()?;
+    let listener = Listener::open()?;
     serve(listener, tx.clone());
+    #[cfg(windows)]
+    models::tidy();
+    #[cfg(target_os = "linux")]
     {
         let tx = tx.clone();
         let mut signals = signal_hook::iterator::Signals::new([
@@ -223,8 +228,8 @@ pub fn run(cfg: Config) -> Result<()> {
         d.cancel.store(true, Ordering::Relaxed);
     }
     // A dictation that is still being worked on is dropped: quitting does not wait.
-    x11::keyboard::let_go();
-    let _ = std::fs::remove_file(paths::socket());
+    insert::let_go();
+    socket::close();
     Ok(())
 }
 
@@ -255,7 +260,9 @@ impl Daemon {
             };
             match event {
                 Event::Key(key) => self.key(key),
-                Event::Tray(Action::Quit) | Event::Quit => return,
+                #[cfg(target_os = "linux")]
+                Event::Quit => return,
+                Event::Tray(Action::Quit) => return,
                 Event::Tray(action) => self.act(action),
                 Event::Command(line, reply) => {
                     if line == "quit" {
@@ -511,6 +518,8 @@ impl Daemon {
             .envs(token.map(|t| ("XDG_ACTIVATION_TOKEN", t)))
             .stdin(Stdio::piped())
             .spawn()?;
+        #[cfg(windows)]
+        crate::windows::let_come_forward(window.id());
         self.window_input = window.stdin.take();
         self.window = Some(window.id());
         std::thread::spawn(move || window.wait());
@@ -920,7 +929,7 @@ impl Daemon {
         if view != self.shown {
             self.shown = view.clone();
             if let Some(tray) = &self.tray {
-                tray.update(move |t| t.set(view));
+                tray.show(view);
             }
         }
     }
@@ -944,30 +953,19 @@ fn may_take(key: &str) -> bool {
 
 // ---- command socket
 
-/// Doubles as the single-instance lock.
-fn listen() -> Result<UnixListener> {
-    let path = paths::socket();
-    if UnixStream::connect(&path).is_ok() {
-        bail!("LocalWhisper is already running");
-    }
-    let _ = std::fs::remove_file(&path);
-    UnixListener::bind(&path).with_context(|| format!("opening {}", path.display()))
-}
-
-fn serve(listener: UnixListener, tx: Sender<Event>) {
+fn serve(mut listener: Listener, tx: Sender<Event>) {
     std::thread::spawn(move || {
-        for stream in listener.incoming().flatten() {
+        while let Some(mut stream) = listener.next() {
             let tx = tx.clone();
             std::thread::spawn(move || {
-                let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
                 let mut line = String::new();
-                if BufReader::new(&stream).read_line(&mut line).is_err() || line.is_empty() {
+                if BufReader::new(&mut stream).read_line(&mut line).is_err() || line.is_empty() {
                     return;
                 }
                 let (reply, answer) = channel();
                 let _ = tx.send(Event::Command(line.trim().to_string(), reply));
                 if let Ok(text) = answer.recv_timeout(Duration::from_secs(10)) {
-                    let _ = (&stream).write_all(text.as_bytes());
+                    let _ = stream.write_all(text.as_bytes());
                 }
             });
         }
@@ -976,8 +974,8 @@ fn serve(listener: UnixListener, tx: Sender<Event>) {
 
 /// Send one command to the running app.
 pub fn send(command: &str) -> Result<String> {
-    let mut stream = UnixStream::connect(paths::socket())
-        .context("LocalWhisper is not running; start it with `localwhisper`")?;
+    let mut stream =
+        socket::connect().context("LocalWhisper is not running; start it with `localwhisper`")?;
     writeln!(stream, "{command}")?;
     let mut answer = String::new();
     std::io::Read::read_to_string(&mut stream, &mut answer)?;
@@ -988,33 +986,13 @@ pub fn send(command: &str) -> Result<String> {
 }
 
 pub fn running() -> bool {
-    UnixStream::connect(paths::socket()).is_ok()
+    socket::connect().is_ok()
 }
 
 pub fn notify(title: &str, body: &str) {
     eprintln!("{title}: {body}");
-    let send = || -> zbus::Result<()> {
-        let hints = std::collections::HashMap::<&str, zbus::zvariant::Value>::new();
-        zbus::blocking::Connection::session()?.call_method(
-            Some("org.freedesktop.Notifications"),
-            "/org/freedesktop/Notifications",
-            Some("org.freedesktop.Notifications"),
-            "Notify",
-            &(
-                "LocalWhisper",
-                0u32,
-                "audio-input-microphone",
-                title,
-                body,
-                Vec::<&str>::new(),
-                hints,
-                6000i32,
-            ),
-        )?;
-        Ok(())
-    };
-    if let Err(e) = send() {
-        eprintln!("notification: {e}");
+    if let Err(e) = desktop::notify(title, body) {
+        eprintln!("notification: {e:#}");
     }
 }
 

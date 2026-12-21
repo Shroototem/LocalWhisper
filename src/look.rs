@@ -1,12 +1,12 @@
 //! How the settings window looks: colours, font, and the few widgets the toolkit lacks.
 
-use anyhow::{Context as _, Result};
+use crate::desktop;
+use anyhow::Result;
 use eframe::egui::{
     self, Align, Color32, Context, CornerRadius, CursorIcon, FontData, FontDefinitions, FontFamily,
     FontId, Frame, Layout, Margin, Response, RichText, Role, Sense, Stroke, TextStyle, Ui, Visuals,
     WidgetInfo, pos2, vec2,
 };
-use std::process::Command;
 use std::sync::Arc;
 
 #[derive(Clone, Copy)]
@@ -30,8 +30,8 @@ const fn gray(hex: u32) -> Color32 {
 
 /// Follow the desktop: light or dark, its accent colour, its font.
 pub fn apply(ctx: &Context) -> Palette {
-    let light = portal("color-scheme").is_ok_and(|v| u32::try_from(v) == Ok(2));
-    let accent = accent().unwrap_or(gray(0x4c8df6));
+    let light = desktop::light();
+    let accent = desktop::accent().map_or(gray(0x4c8df6), |[r, g, b]| Color32::from_rgb(r, g, b));
     let luminance = 0.299 * f32::from(accent.r())
         + 0.587 * f32::from(accent.g())
         + 0.114 * f32::from(accent.b());
@@ -134,32 +134,10 @@ fn visuals(light: bool, p: Palette) -> Visuals {
     v
 }
 
-fn portal(setting: &str) -> Result<zbus::zvariant::OwnedValue> {
-    let reply = zbus::blocking::Connection::session()?.call_method(
-        Some("org.freedesktop.portal.Desktop"),
-        "/org/freedesktop/portal/desktop",
-        Some("org.freedesktop.portal.Settings"),
-        "ReadOne",
-        &("org.freedesktop.appearance", setting),
-    )?;
-    Ok(reply.body().deserialize()?)
-}
-
-fn accent() -> Option<Color32> {
-    let (r, g, b): (f64, f64, f64) = portal("accent-color").ok()?.try_into().ok()?;
-    let byte = |v: f64| (0.0..=1.0).contains(&v).then(|| (v * 255.0).round() as u8);
-    Some(Color32::from_rgb(byte(r)?, byte(g)?, byte(b)?))
-}
-
 fn system_font(ctx: &Context) -> Result<()> {
-    let out = Command::new("fc-match")
-        .args(["-f", "%{file}\n%{index}", "sans-serif"])
-        .output()?;
-    let out = String::from_utf8(out.stdout)?;
-    let (file, index) = out.split_once('\n').context("no font found")?;
-    let mut font = FontData::from_owned(std::fs::read(file)?);
-    // The upper half picks a named style of a variable font.
-    font.index = index.trim().parse::<u32>()? & 0xffff;
+    let (data, index) = desktop::font()?;
+    let mut font = FontData::from_owned(data);
+    font.index = index;
     let mut fonts = FontDefinitions::default();
     fonts.font_data.insert("system".into(), Arc::new(font));
     let family = fonts.families.entry(FontFamily::Proportional).or_default();
