@@ -12,7 +12,7 @@ use crate::{audio, autostart, editor, keys, pick, stt};
 use anyhow::{Result, anyhow};
 use eframe::egui::{
     self, Button, ComboBox, DragValue, Event, Frame, Label, Margin, RichText, ScrollArea, Stroke,
-    TextEdit, Ui, ViewportBuilder, scroll_area::ScrollBarVisibility,
+    TextEdit, Ui, ViewportBuilder,
 };
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -288,7 +288,7 @@ impl eframe::App for App {
                 }
             });
         const EDGE: i8 = 20;
-        // The scroll bar takes the place of the margin on the right.
+        // The margin on the right is inside the scroll area, so that its bar can be there.
         let margin = Margin {
             right: 0,
             ..Margin::same(EDGE)
@@ -302,9 +302,13 @@ impl eframe::App for App {
             }
             let inside = ui.spacing().scroll;
             ui.spacing_mut().scroll = look::scroll_bar(EDGE.into());
+            ui.spacing_mut().scroll.floating_allocated_width = 0.0;
             ScrollArea::vertical()
                 .auto_shrink(false)
-                .scroll_bar_visibility(ScrollBarVisibility::AlwaysVisible)
+                .content_margin(Margin {
+                    right: EDGE,
+                    ..Margin::ZERO
+                })
                 .id_salt(self.page as u8)
                 .show(ui, |ui| {
                     ui.spacing_mut().scroll = inside;

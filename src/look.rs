@@ -99,7 +99,7 @@ pub fn apply(ctx: &Context) -> Palette {
     p
 }
 
-/// Always there, and in the middle of a strip of its own next to the content, this wide.
+/// There whenever something is out of sight, in the middle of a strip of its own, this wide.
 pub fn scroll_bar(strip: f32) -> ScrollStyle {
     let width = 6.0;
     ScrollStyle {
