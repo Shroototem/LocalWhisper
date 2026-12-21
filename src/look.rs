@@ -5,7 +5,7 @@ use anyhow::Result;
 use eframe::egui::{
     self, Align, Color32, Context, CornerRadius, CursorIcon, FontData, FontDefinitions, FontFamily,
     FontId, Frame, Layout, Margin, Response, RichText, Role, Sense, Stroke, TextStyle, Ui, Visuals,
-    WidgetInfo, pos2, vec2,
+    WidgetInfo, pos2, style::ScrollStyle, vec2,
 };
 use std::sync::Arc;
 
@@ -85,6 +85,7 @@ pub fn apply(ctx: &Context) -> Palette {
         style.spacing.interact_size = vec2(40.0, 30.0);
         style.spacing.menu_margin = Margin::same(6);
         style.interaction.selectable_labels = false;
+        style.spacing.scroll = scroll_bar(14.0);
         let sizes = [
             (TextStyle::Body, 14.0),
             (TextStyle::Button, 14.0),
@@ -96,6 +97,24 @@ pub fn apply(ctx: &Context) -> Palette {
         }
     });
     p
+}
+
+/// Always there, and in the middle of a strip of its own next to the content, this wide.
+pub fn scroll_bar(strip: f32) -> ScrollStyle {
+    let width = 6.0;
+    ScrollStyle {
+        bar_width: width,
+        floating_width: width,
+        floating_allocated_width: strip,
+        bar_outer_margin: (strip - width) / 2.0,
+        handle_min_length: 30.0,
+        dormant_handle_opacity: 0.35,
+        active_handle_opacity: 0.35,
+        interact_handle_opacity: 0.6,
+        active_background_opacity: 0.0,
+        interact_background_opacity: 0.0,
+        ..ScrollStyle::floating()
+    }
 }
 
 fn visuals(light: bool, p: Palette) -> Visuals {

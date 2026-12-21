@@ -12,7 +12,7 @@ use crate::{audio, autostart, editor, keys, pick, stt};
 use anyhow::{Result, anyhow};
 use eframe::egui::{
     self, Button, ComboBox, DragValue, Event, Frame, Label, Margin, RichText, ScrollArea, Stroke,
-    TextEdit, Ui, ViewportBuilder,
+    TextEdit, Ui, ViewportBuilder, scroll_area::ScrollBarVisibility,
 };
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -287,19 +287,32 @@ impl eframe::App for App {
                     }
                 }
             });
-        let body = Frame::new().fill(p.back).inner_margin(Margin::same(20));
+        const EDGE: i8 = 20;
+        // The scroll bar takes the place of the margin on the right.
+        let margin = Margin {
+            right: 0,
+            ..Margin::same(EDGE)
+        };
+        let body = Frame::new().fill(p.back).inner_margin(margin);
         egui::CentralPanel::default().frame(body).show(ui, |ui| {
             if let Some(error) = self.error.clone()
                 && self.pasting.is_none()
             {
                 self.error_bar(ui, &error);
             }
-            let area = ScrollArea::vertical().auto_shrink(false);
-            area.id_salt(self.page as u8)
-                .show(ui, |ui| match self.page {
-                    Page::General => self.general(ui),
-                    Page::Models => self.models(ui),
-                    Page::Text => self.text(ui),
+            let inside = ui.spacing().scroll;
+            ui.spacing_mut().scroll = look::scroll_bar(EDGE.into());
+            ScrollArea::vertical()
+                .auto_shrink(false)
+                .scroll_bar_visibility(ScrollBarVisibility::AlwaysVisible)
+                .id_salt(self.page as u8)
+                .show(ui, |ui| {
+                    ui.spacing_mut().scroll = inside;
+                    match self.page {
+                        Page::General => self.general(ui),
+                        Page::Models => self.models(ui),
+                        Page::Text => self.text(ui),
+                    }
                 });
         });
         self.delete_window(ui.ctx());
@@ -322,6 +335,10 @@ impl App {
             .fill(danger.gamma_multiply(0.15))
             .corner_radius(10.0)
             .inner_margin(Margin::symmetric(14, 8))
+            .outer_margin(Margin {
+                right: 20,
+                ..Margin::ZERO
+            })
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
                     let width = ui.available_width() - 80.0;
