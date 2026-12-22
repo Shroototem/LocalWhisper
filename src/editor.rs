@@ -22,6 +22,8 @@ use std::time::{Duration, Instant};
 
 /// The Utter model was trained on exactly this text, including the final newline.
 const SYSTEM: &str = include_str!("editor_prompt.txt");
+/// The same goes for the Muesli models.
+const MUESLI: &str = include_str!("editor_prompt_muesli.txt");
 /// For any other model, with examples, because those tend to answer what they should only tidy.
 const GENERAL: &str = include_str!("editor_prompt_general.txt");
 const EXAMPLES: [(&str, &str); 6] = [
@@ -137,6 +139,8 @@ pub struct Style {
     rule: String,
     /// How many times longer than the text a reply may be.
     growth: usize,
+    /// Whether the instructions and the text are one message.
+    joined: bool,
 }
 
 impl Style {
@@ -170,16 +174,22 @@ pub fn instructions(file: &str) -> Style {
         lead: None,
         rule: String::new(),
         growth: 2,
+        joined: false,
     };
     match std::fs::read_to_string(paths::models().join(file).with_extension("txt")) {
         Ok(own) => trained(own),
         Err(_) if file.contains("utter-dictation-cleanup") => trained(SYSTEM.into()),
+        Err(_) if file.contains("muesli") => Style {
+            joined: true,
+            ..trained(MUESLI.into())
+        },
         Err(_) => Style {
             system: GENERAL.into(),
             examples: &EXAMPLES,
             lead: Some("Clean up this transcript:\n".into()),
             rule: String::new(),
             growth: 2,
+            joined: false,
         },
     }
 }
@@ -346,12 +356,16 @@ impl<'m> Session<'m> {
 
 /// What comes before and after the dictated text, in the format the model was trained on.
 fn frame(model: &LlamaModel, style: &Style) -> Result<(String, String)> {
-    const TEXT: &str = "<<dictated text>>";
     let template = model.chat_template(None);
     let template = match &template {
         Ok(template) => template.to_str()?,
         Err(_) => CHATML,
     };
+    around(template, style)
+}
+
+fn around(template: &str, style: &Style) -> Result<(String, String)> {
+    const TEXT: &str = "<<dictated text>>";
     let task = |text: &str| match &style.lead {
         None => text.to_string(),
         Some(lead) => format!("{lead}<transcript>\n{text}\n</transcript>"),
@@ -362,12 +376,19 @@ fn frame(model: &LlamaModel, style: &Style) -> Result<(String, String)> {
     }
     let rule = style.lead.as_ref().map_or("", |_| &style.rule);
     chat.push(("user", task(TEXT) + rule));
-    let filled = fill(template, &chat).or_else(|_| {
-        // Some models take no separate instructions, so those go in front of the first text.
-        chat.remove(0);
-        chat[0].1 = format!("{}\n\n{}", style.system.trim(), chat[0].1);
-        fill(template, &chat)
-    })?;
+    let separate = match style.joined {
+        true => None,
+        false => fill(template, &chat).ok(),
+    };
+    let filled = match separate {
+        Some(filled) => filled,
+        None => {
+            // Some models take no separate instructions, so those go in front of the first text.
+            chat.remove(0);
+            chat[0].1 = format!("{}\n\n{}", style.system.trim(), chat[0].1);
+            fill(template, &chat)?
+        }
+    };
     let (before, after) = filled.split_once(TEXT).context("odd chat format")?;
     Ok((before.to_string(), after.to_string()))
 }
@@ -377,6 +398,13 @@ const CHATML: &str = "{% for m in messages %}<|im_start|>{{ m.role }}\n{{ m.cont
 
 /// Models bring a small Jinja program that writes a chat the way they expect it.
 fn fill(template: &str, chat: &[(&str, String)]) -> Result<String> {
+    // Some mark what the model says itself, which only matters for training.
+    let mut template = template.to_string();
+    for start in ["{% ", "{%- "] {
+        template = template
+            .replace(&format!("{start}generation"), &format!("{start}if true"))
+            .replace(&format!("{start}endgeneration"), &format!("{start}endif"));
+    }
     let mut jinja = minijinja::Environment::new();
     let mut syntax = minijinja::syntax::SyntaxConfig::builder();
     jinja.set_syntax(syntax.trim_blocks(true).lstrip_blocks(true).build()?);
@@ -393,7 +421,7 @@ fn fill(template: &str, chat: &[(&str, String)]) -> Result<String> {
         messages, add_generation_prompt => true, enable_thinking => false, bos_token => "",
     };
     jinja
-        .render_str(template, values)
+        .render_str(&template, values)
         .context("the chat format of this model is not supported")
 }
 
@@ -427,6 +455,23 @@ fn pieces(text: &str, max: usize) -> Vec<&str> {
         out.push(rest);
     }
     out
+}
+
+#[cfg(test)]
+#[test]
+fn chat_formats() {
+    let template = "{%- for m in messages -%}{{- '<' + m.role + '>' -}}\
+        {%- if m.role == 'assistant' -%}{%- generation -%}{{- m.content -}}{%- endgeneration -%}\
+        {%- else -%}{{- m.content -}}{%- endif -%}{%- endfor -%}{{- '<assistant>' -}}";
+    // One message, exactly as the Muesli models were trained.
+    let muesli = instructions("lfm25-muesli-v12-Q4_K_M.gguf");
+    let (before, after) = around(template, &muesli).unwrap();
+    assert_eq!(before, format!("<user>{}\n\n", MUESLI.trim()));
+    assert_eq!(after, "<assistant>");
+    // The examples have replies, which some templates mark.
+    let (before, _) = around(template, &instructions("any.gguf")).unwrap();
+    assert!(before.starts_with("<system>You are"));
+    assert!(before.contains("<assistant>Who wrote Hamlet?<user>"));
 }
 
 /// Needs the models: `cargo test -- --ignored`

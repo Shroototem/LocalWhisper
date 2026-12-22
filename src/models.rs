@@ -11,6 +11,7 @@ use std::io::{BufReader, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 
+const MUESLI_REPO: &str = "Muesli-HQ/lfm25-1.2b-muesli-cleanup-v12-gguf";
 const VAD_REPO: &str = "ggml-org/whisper-vad";
 const COHERE_REPO: &str = "handy-computer/cohere-transcribe-2.0-nano-gguf";
 const EDITOR_REPO: &str = "unsloth/Qwen3.5-2B-GGUF";
@@ -254,7 +255,7 @@ impl Model {
         }
         match self.repo.as_str() {
             COHERE_REPO => Some(Kind::Voice),
-            EDITOR_REPO => Some(Kind::Text),
+            EDITOR_REPO | MUESLI_REPO => Some(Kind::Text),
             _ if self.file.ends_with(".bin") => Some(Kind::Voice),
             _ => gguf::kind(BufReader::new(File::open(self.path()).ok()?)).ok()?,
         }
@@ -360,6 +361,12 @@ fn catalog() -> Vec<Model> {
             "Qwen3.5-2B-Q4_0.gguf",
             1_214_873_856,
             "cd70221bebaee0503e0f6717e174250cd7825aa88438b3aabec9ad55731d9bb1",
+        ),
+        m(
+            MUESLI_REPO,
+            "lfm25-muesli-v12-Q4_K_M.gguf",
+            730_898_432,
+            "da13d32708d27d29446c895314e50aa7fb700b76460057fed2ad773e9fa9c258",
         ),
     ]
 }

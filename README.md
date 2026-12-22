@@ -63,6 +63,7 @@ corrections. Pick either one in the settings, under Models.
 | Text model | Download | Notes |
 |---|---|---|
 | Qwen3.5 2B<br>`Qwen3.5-2B-Q4_0` | 1.2 GB | Default. Tidies text well, but misses some spoken corrections, such as "Saturday, I mean Sunday" |
+| Muesli cleanup, LFM2.5 1.2B<br>`lfm25-muesli-v12-Q4_K_M` | 731 MB | Smaller and faster, and catches far more spoken corrections. English only. Companies with a yearly revenue of 10 million dollars or more may not use it commercially, see its [license](https://huggingface.co/Muesli-HQ/lfm25-1.2b-muesli-cleanup-v12-gguf) |
 
 For other languages, add a Whisper model of your own, see below.
 
@@ -103,7 +104,8 @@ downloaded, named after the model and its quantization, and used at once.
 - Voice models other than Whisper may know fewer languages. If yours does not know the language you
   picked, it tries to detect it.
 - For text, small models that were trained to clean up dictation do better than general ones, which
-  miss some spoken corrections. One of them is `hpal007/utter-dictation-cleanup-GGUF`. If yours was
+  miss some spoken corrections. Two that work without further setup are
+  `hpal007/utter-dictation-cleanup-GGUF` and `Muesli-HQ/qwen35-0.8b-muesli-cleanup-v12-gguf`. If yours was
   trained with its own instructions, put them in a text file with the same name next to it, such as
   `models/my-model.txt` for `models/my-model.gguf`.
 - "System prompt" in the settings is what the text model is told to do. You can edit it there, and
