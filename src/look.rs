@@ -1,7 +1,6 @@
 //! How the settings window looks: colours, font, and the few widgets the toolkit lacks.
 
 use crate::desktop;
-use anyhow::Result;
 use eframe::egui::{
     self, Align, Color32, Context, CornerRadius, CursorIcon, FontData, FontDefinitions, FontFamily,
     FontId, Frame, Layout, Margin, Response, RichText, Role, Sense, Stroke, TextStyle, Ui, Visuals,
@@ -69,9 +68,7 @@ pub fn apply(ctx: &Context) -> Palette {
             danger: gray(0xff7b72),
         }
     };
-    if let Err(e) = system_font(ctx) {
-        eprintln!("using the built-in font: {e:#}");
-    }
+    ctx.set_fonts(fonts());
     let theme = if light {
         egui::Theme::Light
     } else {
@@ -153,16 +150,28 @@ fn visuals(light: bool, p: Palette) -> Visuals {
     v
 }
 
-fn system_font(ctx: &Context) -> Result<()> {
-    let (data, index) = desktop::font()?;
-    let mut font = FontData::from_owned(data);
-    font.index = index;
-    let mut fonts = FontDefinitions::default();
-    fonts.font_data.insert("system".into(), Arc::new(font));
-    let family = fonts.families.entry(FontFamily::Proportional).or_default();
-    family.insert(0, "system".into());
-    ctx.set_fonts(fonts);
-    Ok(())
+/// The font of the desktop, then the built-in one, for what the first one lacks.
+fn fonts() -> FontDefinitions {
+    let mut fonts = FontDefinitions::empty();
+    let mut names = Vec::new();
+    match desktop::font() {
+        Ok((data, index)) => {
+            let mut font = FontData::from_owned(data);
+            font.index = index;
+            fonts.font_data.insert("system".into(), Arc::new(font));
+            names.push("system".to_string());
+        }
+        Err(e) => eprintln!("using the built-in font: {e:#}"),
+    }
+    let built_in = FontData::from_static(epaint_default_fonts::UBUNTU_LIGHT);
+    fonts
+        .font_data
+        .insert("built-in".into(), Arc::new(built_in));
+    names.push("built-in".into());
+    for family in [FontFamily::Proportional, FontFamily::Monospace] {
+        fonts.families.insert(family, names.clone());
+    }
+    fonts
 }
 
 /// A group of rows on a rounded background.

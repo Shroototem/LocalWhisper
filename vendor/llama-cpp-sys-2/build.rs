@@ -1,7 +1,9 @@
 //! LocalWhisper: builds llama.cpp, and the one ggml that whisper.cpp and transcribe.cpp also use, for
 //! the processor and for Vulkan.
 
+use lzma_rust2::{LzmaOptions, LzmaWriter};
 use std::env;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 
 fn main() {
@@ -136,9 +138,9 @@ impl Shaders {
 
     /// Put the GPU programs where src/shaders.rs looks for them.
     fn finish(&self, out_dir: &Path) {
-        let target = out_dir.join("shaders.zst");
+        let target = out_dir.join("shaders.lzma");
         if self.usable() {
-            std::fs::copy(self.saved.join("shaders.zst"), target).unwrap();
+            std::fs::copy(self.saved.join("shaders.lzma"), target).unwrap();
             return;
         }
         let built = out_dir.join("build/ggml/src/ggml-vulkan");
@@ -150,7 +152,7 @@ impl Shaders {
         for name in ["shaders.cmake", "ggml-vulkan-shaders.hpp"] {
             std::fs::copy(built.join(name), self.saved.join(name)).unwrap();
         }
-        std::fs::copy(target, self.saved.join("shaders.zst")).unwrap();
+        std::fs::copy(target, self.saved.join("shaders.lzma")).unwrap();
         let mut code = String::from("#include \"ggml-vulkan-shaders.hpp\"\n");
         for file in sorted(&built, "cpp") {
             let text = std::fs::read_to_string(file).unwrap();
@@ -184,14 +186,17 @@ fn pack(dir: &Path) -> Vec<u8> {
     }
     let mut all = (index + "\n").into_bytes();
     // The programs are made of 4-byte words. The first bytes of all of them, then all second bytes
-    // and so on, compress to 12% less: 5.0 MB instead of 5.7 MB. src/shaders.rs undoes it.
+    // and so on, compress to 12% less. src/shaders.rs undoes it.
     assert!(data.len() % 4 == 0, "a shader is not made of whole words");
     all.extend((0..4).flat_map(|i| data.iter().skip(i).step_by(4)));
-    let mut packer = zstd::bulk::Compressor::new(19).unwrap();
-    packer.window_log(27).unwrap();
-    packer.long_distance_matching(true).unwrap();
-    let mut packed = (all.len() as u32).to_le_bytes().to_vec();
-    packed.extend(packer.compress(&all).unwrap());
-    packed
+    // 4.1 MB, where zstd needs 5.0 MB.
+    let mut options = LzmaOptions::with_preset(9);
+    options.dict_size = 48 << 20;
+    (options.lc, options.lp, options.pb) = (4, 0, 0);
+    (options.nice_len, options.depth_limit) = (LzmaOptions::NICE_LEN_MAX, 1000);
+    let size = Some(all.len() as u64);
+    let mut packer = LzmaWriter::new_use_header(Vec::new(), &options, size).unwrap();
+    packer.write_all(&all).unwrap();
+    packer.finish().unwrap()
 }
 

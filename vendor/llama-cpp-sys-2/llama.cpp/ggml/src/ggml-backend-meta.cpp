@@ -84,7 +84,8 @@ struct ggml_backend_meta_device_context {
 
 static bool ggml_backend_dev_is_meta(ggml_backend_dev_t dev);
 
-static const char * ggml_backend_meta_device_get_name(ggml_backend_dev_t dev) {
+// LocalWhisper: compared by address. In this section the linker does not merge it with others.
+__attribute__((section("compared"))) static const char * ggml_backend_meta_device_get_name(ggml_backend_dev_t dev) {
     GGML_ASSERT(ggml_backend_dev_is_meta(dev));
     const ggml_backend_meta_device_context * meta_dev_ctx = (const ggml_backend_meta_device_context *) dev->context;
     return meta_dev_ctx->name.c_str();
@@ -275,7 +276,8 @@ static size_t ggml_backend_meta_buft_n_bufts(ggml_backend_buffer_type_t meta_buf
     return meta_buft_ctx->simple_bufts.size();
 }
 
-static const char * ggml_backend_meta_buffer_type_get_name(ggml_backend_buffer_type_t buft) {
+// LocalWhisper: compared by address. In this section the linker does not merge it with others.
+__attribute__((section("compared"))) static const char * ggml_backend_meta_buffer_type_get_name(ggml_backend_buffer_type_t buft) {
     GGML_ASSERT(ggml_backend_buft_is_meta(buft));
     const ggml_backend_meta_buffer_type_context * meta_buft_ctx = (const ggml_backend_meta_buffer_type_context *) buft->context;
     return meta_buft_ctx->name.c_str();
@@ -457,7 +459,8 @@ struct ggml_backend_meta_buffer_context {
     }
 };
 
-static void ggml_backend_meta_buffer_free_buffer(ggml_backend_buffer_t buffer) {
+// LocalWhisper: compared by address. In this section the linker does not merge it with others.
+__attribute__((section("compared"))) static void ggml_backend_meta_buffer_free_buffer(ggml_backend_buffer_t buffer) {
     GGML_ASSERT(ggml_backend_buffer_is_meta(buffer));
     ggml_backend_meta_buffer_context * buf_ctx = (ggml_backend_meta_buffer_context *) buffer->context;
     delete buf_ctx;
@@ -1862,7 +1865,8 @@ struct ggml_backend_meta_context {
     }
 };
 
-static const char * ggml_backend_meta_get_name(ggml_backend_t backend) {
+// LocalWhisper: compared by address. In this section the linker does not merge it with others.
+__attribute__((section("compared"))) static const char * ggml_backend_meta_get_name(ggml_backend_t backend) {
     GGML_ASSERT(ggml_backend_is_meta(backend));
     const ggml_backend_meta_context * backend_ctx = (const ggml_backend_meta_context *) backend->context;
     return backend_ctx->name.c_str();

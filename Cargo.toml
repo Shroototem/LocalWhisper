@@ -16,7 +16,9 @@ transcribe-cpp = { version = "0.6.0", default-features = false, features = ["vul
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 ureq = { version = "3", default-features = false, features = ["json", "rustls-no-provider", "rustls-webpki-roots"] }
 whisper-rs = { version = "0.16", features = ["raw-api", "vulkan"] }
-eframe = { version = "0.38", default-features = false, features = ["accesskit", "clipboard", "default_fonts", "glow", "wayland", "x11"] }
+eframe = { version = "0.38", default-features = false, features = ["accesskit", "clipboard", "glow", "wayland", "x11"] }
+# Only the one font of it that is used gets into the program.
+epaint_default_fonts = "0.38"
 # Reads the settings, and changes one without losing the comments and layout around it.
 toml_edit = { version = "0.25", features = ["serde"] }
 minijinja = { version = "3.1.0", default-features = false, features = ["builtins", "macros", "serde", "loop_controls", "adjacent_loop_items"] }
@@ -97,6 +99,10 @@ panic = "abort"
 strip = true
 
 [profile.release.package.sha2]
+opt-level = 3
+
+# Unpacks the GPU programs at every start.
+[profile.release.package.lzma-rust2]
 opt-level = 3
 
 [build-dependencies]

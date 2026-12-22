@@ -822,7 +822,8 @@ struct ggml_backend_multi_buffer_context {
     size_t n_buffers;
 };
 
-static void ggml_backend_multi_buffer_free_buffer(ggml_backend_buffer_t buffer) {
+// LocalWhisper: compared by address. In this section the linker does not merge it with others.
+__attribute__((section("compared"))) static void ggml_backend_multi_buffer_free_buffer(ggml_backend_buffer_t buffer) {
     GGML_ASSERT(buffer);
     ggml_backend_multi_buffer_context * ctx = (ggml_backend_multi_buffer_context *) buffer->context;
     for (size_t i = 0; i < ctx->n_buffers; i++) {

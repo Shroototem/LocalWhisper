@@ -30,7 +30,8 @@ fn main() {
         .include(headers)
         .define("WHISPER_VERSION", format!("\"{VERSION}\"").as_str())
         .define("NDEBUG", None)
-        .opt_level(3)
+        // The heavy work is in ggml.
+        .opt_level_str("s")
         .warnings(false)
         .compile("whisper");
     println!("cargo:WHISPER_CPP_VERSION={VERSION}");

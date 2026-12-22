@@ -1,12 +1,14 @@
-//! LocalWhisper: the GPU programs, compressed from 44 MB to 5 MB.
+//! LocalWhisper: the GPU programs, compressed from 44 MB to 4 MB.
 
+use lzma_rust2::LzmaReader;
 use std::collections::HashMap;
 use std::ffi::{c_char, c_void, CStr};
+use std::io::Read;
 use std::ops::Range;
 use std::sync::Mutex;
 
 /// Written by build.rs.
-static PACKED: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/shaders.zst"));
+static PACKED: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/shaders.lzma"));
 
 struct Shaders {
     data: Vec<u8>,
@@ -16,12 +18,11 @@ struct Shaders {
 static UNPACKED: Mutex<Option<Shaders>> = Mutex::new(None);
 
 fn unpack() -> Option<Shaders> {
-    let mut data = zstd::bulk::Decompressor::new()
-        .and_then(|mut d| {
-            d.window_log_max(27)?;
-            let size = u32::from_le_bytes(PACKED[..4].try_into().unwrap());
-            d.decompress(&PACKED[4..], size as usize)
-        })
+    // The header has the settings in 5 bytes and then the size.
+    let size = u64::from_le_bytes(PACKED[5..13].try_into().unwrap());
+    let mut data = vec![0; size as usize];
+    LzmaReader::new_mem_limit(PACKED, u32::MAX, None)
+        .and_then(|mut packed| packed.read_exact(&mut data))
         .ok()?;
     // A line with name and size per shader, an empty line, then the shaders in that order: first
     // byte of every 4-byte word, then every second byte, and so on. See build.rs.
@@ -75,7 +76,7 @@ pub unsafe extern "C" fn localwhisper_shader(
     }
 }
 
-/// Give the memory back. The next use unpacks them again, which takes about 70 ms.
+/// Give the memory back. The next use unpacks them again, which takes about 200 ms.
 pub fn free() {
     *UNPACKED.lock().unwrap() = None;
 }

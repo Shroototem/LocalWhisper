@@ -313,7 +313,8 @@ namespace {
 
 // Stored in g_log_cb in place of NULL when the host explicitly disables
 // logging. Never invoked; only compared against.
-void transcribe_log_cb_disabled(transcribe_log_level, const char *, void *) {}
+// LocalWhisper: compared by address. In this section the linker does not merge it with others.
+__attribute__((section("compared"))) void transcribe_log_cb_disabled(transcribe_log_level, const char *, void *) {}
 
 std::atomic<transcribe_log_callback> g_log_cb{ nullptr };
 std::atomic<void *>                  g_log_userdata{ nullptr };

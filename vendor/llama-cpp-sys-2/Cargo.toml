@@ -32,9 +32,9 @@ vulkan = []
 webgpu = []
 
 [dependencies]
-zstd = { version = "0.13", default-features = false }
+lzma-rust2 = { version = "0.27", default-features = false, features = ["std", "optimization"] }
 
 [build-dependencies]
 bindgen = "0.72.1"
 cmake = "0.1"
-zstd = { version = "0.13", default-features = false }
+lzma-rust2 = { version = "0.27", default-features = false, features = ["std", "optimization", "encoder"] }

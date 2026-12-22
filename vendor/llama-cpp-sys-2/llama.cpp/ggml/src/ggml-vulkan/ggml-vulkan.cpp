@@ -13059,7 +13059,8 @@ void ggml_backend_vk_buffer_clear(ggml_backend_buffer_t buffer, uint8_t value) {
     ggml_vk_buffer_memset(ctx->dev_buffer, 0, value, buffer->size);
 }
 
-const char * ggml_backend_vk_buffer_type_name(ggml_backend_buffer_type_t buft) {
+// LocalWhisper: compared by address. In this section the linker does not merge it with others.
+__attribute__((section("compared"))) const char * ggml_backend_vk_buffer_type_name(ggml_backend_buffer_type_t buft) {
     ggml_backend_vk_buffer_type_context * ctx = (ggml_backend_vk_buffer_type_context *)buft->context;
 
     return ctx->name.c_str();
