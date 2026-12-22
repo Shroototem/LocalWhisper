@@ -24,6 +24,7 @@ mod insert;
 mod keys;
 mod look;
 mod models;
+mod numbers;
 mod overlay;
 mod paths;
 #[cfg_attr(windows, path = "windows/pick.rs")]

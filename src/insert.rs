@@ -20,6 +20,8 @@ const MAX_SAVED: u64 = 64 << 20;
 const PATIENCE: Duration = Duration::from_secs(1);
 /// For all formats together.
 const MAX_WAIT: Duration = Duration::from_secs(3);
+/// Between copying and pasting, and again before the old clipboard comes back.
+const CLIPBOARD_WAIT: Duration = Duration::from_millis(250);
 
 pub struct Inserter {
     cfg: Insert,
@@ -95,7 +97,7 @@ impl Inserter {
                     })));
                 }
                 x11::clipboard::set_text(text, &both, true)?;
-                sleep(Duration::from_millis(40));
+                sleep(CLIPBOARD_WAIT);
                 let position = main.code() as u8 + 8;
                 return keyboard
                     .press(&self.cfg.paste_keys, position)
@@ -108,7 +110,7 @@ impl Inserter {
         }
         // Terminals paste from the primary selection, everything else from the clipboard.
         set(text, copy::ClipboardType::Both, true)?;
-        sleep(Duration::from_millis(40));
+        sleep(CLIPBOARD_WAIT);
         press(device, keys).context("pressing the paste keys")
     }
 
@@ -124,7 +126,7 @@ impl Inserter {
             return;
         };
         // Slow apps fetch the clipboard a little after the key press.
-        sleep(Duration::from_millis(500));
+        sleep(CLIPBOARD_WAIT);
         match saved {
             Saved::Wayland(text, [regular, primary]) => {
                 if holds(paste::ClipboardType::Regular, &text) {

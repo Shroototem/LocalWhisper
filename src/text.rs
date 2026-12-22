@@ -1,6 +1,7 @@
 //! Turns a raw transcript into text worth inserting.
 
 use crate::config::Text;
+use crate::numbers;
 
 /// Things Whisper invents when it hears noise; never real dictation.
 const HALLUCINATIONS: [&str; 5] = [
@@ -29,6 +30,7 @@ pub fn clean(
         return String::new();
     }
     if language == "en" {
+        text = numbers::write(&text);
         // With a prompt of their own, users may want any other text. Only nothing at all is wrong.
         let fits = |e: &String| match cfg.prompt.trim() {
             "" => is_plausible(&text, e) && is_same_text(&text, e),
@@ -158,7 +160,7 @@ pub fn is_english(text: &str) -> bool {
     words.iter().filter(known).count() * 7 >= words.len().max(1)
 }
 
-/// Reject an edit that lost most of the text although the speaker corrected nothing.
+/// Reject an edit that lost most of the text, or a digit, although the speaker corrected nothing.
 fn is_plausible(before: &str, after: &str) -> bool {
     const CORRECTIONS: [&str; 19] = [
         "scratch",
@@ -182,7 +184,10 @@ fn is_plausible(before: &str, after: &str) -> bool {
         "oops",
     ];
     let corrected = || CORRECTIONS.iter().any(|w| has_words(before, w));
-    after.len() * 2 > before.len() || before.len() < 40 || corrected()
+    let digit = |c: &char| c.is_ascii_digit();
+    let mut digits = after.chars().filter(digit);
+    let same = before.chars().filter(digit).all(|d| digits.any(|a| a == d));
+    same && (after.len() * 2 > before.len() || before.len() < 40) || corrected()
 }
 
 /// Reject an answer to the text: an edit has few words that were not said.
@@ -216,6 +221,9 @@ mod tests {
         assert_eq!(edit(long, "Report."), long);
         let raw = "Um, I, I think so, new line, scratch that.";
         assert_eq!(clean(raw, "en", &cfg(), |_| None), raw);
+        let code = "Um, the code is 4 8 1 5.";
+        assert_eq!(edit(code, "The code is 485."), code);
+        assert_eq!(edit(code, "The code is 4815."), "The code is 4815.");
         let question = "What is the capital of France?";
         assert_eq!(edit(question, "Paris."), question);
         assert_eq!(

@@ -25,6 +25,15 @@ use std::time::{Duration, Instant};
 const SYSTEM: &str = include_str!("editor_prompt.txt");
 /// The same goes for the Muesli models.
 const MUESLI: &str = include_str!("editor_prompt_muesli.txt");
+/// What the Muesli models get wrong without an example. Never let these turn words into digits: then
+/// the models mix up numbers. `numbers` does that before.
+const MUESLI_EXAMPLES: [(&str, &str); 5] = [
+    ("Um, see you at 7 o'clock.", "See you at 7 o'clock."),
+    ("Is 2:15 PM okay for you?", "Is 2:15 PM okay for you?"),
+    ("It was $900, no, $950.", "It was $950."),
+    ("Ask Tom, I mean Lisa, about it.", "Ask Lisa about it."),
+    ("The code is 7 3 3 6.", "The code is 7 3 3 6."),
+];
 /// For any other model, with examples, because those tend to answer what they should only tidy.
 const GENERAL: &str = include_str!("editor_prompt_general.txt");
 const EXAMPLES: [(&str, &str); 6] = [
@@ -171,7 +180,7 @@ impl Style {
         }
         let new = own.lines().filter(|l| !self.system.contains(l.trim()));
         let new = new.collect::<Vec<_>>().join("\n");
-        if new.is_empty() || new.len() > 400 {
+        if new.is_empty() || new.len() > 400 || self.joined {
             // The examples show what the built-in prompt asks for.
             self.examples = &[];
             self.rule = "\n\nReply with the resulting text only, without the tags.".into();
@@ -201,6 +210,7 @@ pub fn instructions(file: &str) -> Style {
         Err(_) if file.contains("utter-dictation-cleanup") => trained(SYSTEM.into()),
         Err(_) if file.contains("muesli") => Style {
             joined: true,
+            examples: &MUESLI_EXAMPLES,
             ..trained(MUESLI.into())
         },
         Err(_) => Style {
@@ -492,10 +502,11 @@ fn chat_formats() {
     let template = "{%- for m in messages -%}{{- '<' + m.role + '>' -}}\
         {%- if m.role == 'assistant' -%}{%- generation -%}{{- m.content -}}{%- endgeneration -%}\
         {%- else -%}{{- m.content -}}{%- endif -%}{%- endfor -%}{{- '<assistant>' -}}";
-    // One message, exactly as the Muesli models were trained.
+    // Instructions and text in one message, as the Muesli models were trained.
     let muesli = instructions("lfm25-muesli-v12-Q4_K_M.gguf");
     let (before, after) = around(template, &muesli).unwrap();
-    assert_eq!(before, format!("<user>{}\n\n", MUESLI.trim()));
+    assert!(before.starts_with(&format!("<user>{}\n\nUm, see you", MUESLI.trim())));
+    assert!(before.ends_with("<assistant>The code is 7 3 3 6.<user>"));
     assert_eq!(after, "<assistant>");
     // The examples have replies, which some templates mark.
     let (before, _) = around(template, &instructions("any.gguf")).unwrap();

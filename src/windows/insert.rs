@@ -32,6 +32,8 @@ use windows::core::{HSTRING, PCWSTR, w};
 /// Clipboards bigger than this, or slower to get, are not worth holding up a paste for.
 const MAX_SAVED: usize = 64 << 20;
 const MAX_WAIT: Duration = Duration::from_millis(1500);
+/// Between copying and pasting, and again before the old clipboard comes back.
+const CLIPBOARD_WAIT: Duration = Duration::from_millis(250);
 
 const TEXT: u32 = 1;
 const OEM_TEXT: u32 = 7;
@@ -87,7 +89,7 @@ impl Inserter {
                 .map(|data| (text.clone(), data));
         }
         write(&[&[(UNICODE_TEXT, bytes(&text))], &hidden(true)[..]].concat())?;
-        sleep(Duration::from_millis(40));
+        sleep(CLIPBOARD_WAIT);
         let_go_of_modifiers()?;
         let down = keys.iter().map(|key| (*key, true));
         let up = keys.iter().rev().map(|key| (*key, false));
@@ -105,7 +107,7 @@ impl Inserter {
             return;
         };
         // Slow apps fetch the clipboard a little after the key press.
-        sleep(Duration::from_millis(500));
+        sleep(CLIPBOARD_WAIT);
         let restore = || -> Result<()> {
             // Something else was copied meanwhile.
             if current_text()? != Some(text) {
