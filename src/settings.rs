@@ -11,8 +11,8 @@ use crate::models::Kind;
 use crate::{audio, autostart, editor, keys, pick, stt};
 use anyhow::{Result, anyhow};
 use eframe::egui::{
-    self, Button, ComboBox, DragValue, Event, Frame, Label, Margin, RichText, ScrollArea, Stroke,
-    TextEdit, Ui, ViewportBuilder,
+    self, Button, ComboBox, CursorIcon, DragValue, Event, Frame, Label, Margin, RichText,
+    ScrollArea, Sense, Stroke, TextEdit, Ui, ViewportBuilder,
 };
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -100,6 +100,8 @@ struct App {
     draft: Config,
     /// The system prompt as shown, also if it is the built-in one.
     prompt: String,
+    /// The examples as shown, also if they are the ones to start with.
+    examples: String,
     microphones: Arc<Mutex<Vec<String>>>,
     /// What went wrong in a background thread.
     trouble: Arc<Mutex<Option<String>>>,
@@ -145,6 +147,7 @@ impl App {
             recording: Recording::Off,
             draft: state.config.clone(),
             prompt: String::new(),
+            examples: String::new(),
             microphones,
             trouble: Default::default(),
             deleting: None,
@@ -170,6 +173,10 @@ impl App {
         self.prompt = match text.prompt.trim() {
             "" => editor::instructions(&text.model).system,
             _ => text.prompt.clone(),
+        };
+        self.examples = match text.examples.trim() {
+            editor::AUTO => editor::instructions(&text.model).examples,
+            _ => text.examples.clone(),
         };
     }
 
@@ -223,6 +230,18 @@ impl App {
             self.draft.text.prompt.clear();
         } else {
             self.draft.text.prompt.clone_from(&self.prompt);
+        }
+        // The same goes for the examples, only that an empty box means none.
+        let untouched = |model: &str| {
+            let original = editor::instructions(model).examples;
+            self.examples.trim() == original.trim()
+        };
+        let text = &self.draft.text;
+        if untouched(&self.state.config.text.model) || untouched(&text.model) {
+            self.examples = editor::instructions(&text.model).examples;
+            self.draft.text.examples = editor::AUTO.into();
+        } else {
+            self.draft.text.examples.clone_from(&self.examples);
         }
         if self.draft == self.state.config {
             return;
@@ -609,7 +628,8 @@ impl App {
                 });
             });
             if kind == Kind::Text && self.draft.text.ai_editing {
-                let original = editor::instructions(&self.draft.text.model).system;
+                let built_in = editor::instructions(&self.draft.text.model);
+                let original = built_in.system;
                 let edited = self.prompt.trim() != original.trim();
                 card.row(
                     "System prompt",
@@ -620,14 +640,26 @@ impl App {
                         }
                     },
                 );
+                card.wide(|ui| text_box(ui, p, "prompt", &mut self.prompt));
+                let original = built_in.examples;
+                let edited = self.examples.trim() != original.trim();
+                card.row(
+                    "Examples",
+                    "Show the text model what to do. Empty for none.",
+                    |ui| {
+                        if ui.add_enabled(edited, Button::new("Reset")).clicked() {
+                            self.examples = original;
+                        }
+                    },
+                );
                 card.wide(|ui| {
-                    let prompt = TextEdit::multiline(&mut self.prompt)
-                        .desired_rows(3)
-                        .desired_width(f32::INFINITY)
-                        .margin(Margin::symmetric(10, 8));
-                    egui::ScrollArea::vertical()
-                        .max_height(220.0)
-                        .show(ui, |ui| ui.add(prompt));
+                    text_box(ui, p, "examples", &mut self.examples);
+                    let all = editor::examples(&self.examples);
+                    if all.iter().flatten().any(String::is_empty) {
+                        let hint = "Each example needs a \"Said:\" line and a \"Written:\" line. \
+                                    Unfinished ones are not used.";
+                        ui.add(Label::new(RichText::new(hint).small().color(p.danger)).wrap());
+                    }
                 });
             }
         });
@@ -959,6 +991,56 @@ fn combo(id: &str, shown: &str) -> ComboBox<'static> {
 }
 
 // ---- helpers
+
+/// Room for several lines. The handle below drags it from three lines to one more than the text has.
+fn text_box(ui: &mut Ui, p: Palette, id: &str, text: &mut String) {
+    const MARGIN: Margin = Margin::symmetric(10, 8);
+    const START: f32 = 220.0;
+    const HANDLE: f32 = 12.0;
+    // The height the user chose, and the limits as of the last frame.
+    let id = ui.scope_id().with(id);
+    let (chosen, least, most) = ui
+        .data(|d| d.get_temp::<(Option<f32>, f32, f32)>(id))
+        .unwrap_or((None, 0.0, START));
+    let height = chosen.map(|height| height.clamp(least, most));
+    let edit = TextEdit::multiline(text)
+        .desired_rows(3)
+        .desired_width(f32::INFINITY)
+        .min_size(egui::vec2(0.0, height.unwrap_or(0.0)))
+        .margin(MARGIN);
+    // The handle follows right below.
+    ui.spacing_mut().item_spacing.y = 0.0;
+    let shown = ScrollArea::vertical()
+        .id_salt(id)
+        .max_height(height.unwrap_or(START))
+        .min_scrolled_height(height.unwrap_or(START))
+        .show(ui, |ui| edit.show(ui).galley);
+    let lines = shown.inner.rows.len().max(1);
+    let line = shown.inner.size().y / lines as f32;
+    let tall = |lines: usize| lines as f32 * line + MARGIN.sum().y;
+    let (least, most) = (tall(3), tall((lines + 1).max(3)));
+
+    let size = egui::vec2(ui.available_width(), HANDLE);
+    let (rect, handle) = ui.allocate_exact_size(size, Sense::drag());
+    let handle = handle.on_hover_and_drag_cursor(CursorIcon::ResizeVertical);
+    let mut chosen = chosen;
+    if handle.dragged()
+        && let Some(pointer) = handle.interact_pointer_pos()
+    {
+        let wanted = pointer.y - HANDLE / 2.0 - shown.inner_rect.top();
+        chosen = Some(wanted.clamp(least, most));
+        // Go on past the edge of the window.
+        ui.scroll_to_rect(rect, None);
+        ui.ctx().request_repaint();
+    }
+    ui.data_mut(|d| d.insert_temp(id, (chosen, least, most)));
+    let color = match handle.hovered() || handle.dragged() {
+        true => p.accent,
+        false => p.weak.gamma_multiply(0.5),
+    };
+    let grip = egui::Rect::from_center_size(rect.center(), egui::vec2(36.0, 4.0));
+    ui.painter().rect_filled(grip, 2.0, color);
+}
 
 /// Ask the app for news until it is gone or another settings window took over.
 fn poll(news: &Mutex<Option<(u64, State)>>, changes: &AtomicU64, ctx: &egui::Context) {

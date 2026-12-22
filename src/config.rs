@@ -74,6 +74,8 @@ pub struct Text {
     pub model: String,
     /// Empty for the built-in one.
     pub prompt: String,
+    /// "auto" for the ones the text model starts with.
+    pub examples: String,
     pub trailing_space: bool,
 }
 

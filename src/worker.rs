@@ -221,7 +221,8 @@ impl State {
             self.engine = None;
             self.editor = None;
         }
-        let reworded = old.text.prompt != self.cfg.text.prompt;
+        let reworded =
+            old.text.prompt != self.cfg.text.prompt || old.text.examples != self.cfg.text.examples;
         if reworded || !self.cfg.text.ai_editing {
             self.editor = None;
         }
@@ -249,11 +250,7 @@ impl State {
         if !wanted {
             return;
         }
-        match Editor::load(
-            &self.cfg.text.model,
-            &self.cfg.text.prompt,
-            self.cfg.model.use_gpu,
-        ) {
+        match Editor::load(&self.cfg.text, self.cfg.model.use_gpu) {
             Ok(editor) => self.editor = Some(editor),
             Err(e) => {
                 self.editor_failed = true;
@@ -277,7 +274,7 @@ impl State {
         let mut text = self.cfg.text.clone();
         text.model = file.clone();
         if text.ai_editing {
-            let editor = Editor::load(&file, &text.prompt, self.cfg.model.use_gpu)?;
+            let editor = Editor::load(&text, self.cfg.model.use_gpu)?;
             self.editor = Some(editor);
         }
         self.editor_failed = false;

@@ -109,6 +109,9 @@ downloaded, named after the model and its quantization, and used at once.
   `models/my-model.txt` for `models/my-model.gguf`.
 - "System prompt" in the settings is what the text model is told to do. You can edit it there, and
   "Reset" brings back the original.
+- "Examples" below it shows the text model what to do. Change them or add your own: a line that starts
+  with `Said:` and one that starts with `Written:`. They are used with your own system prompt too, so
+  change them if they do not fit it. An empty box means no examples.
 
 If an edit comes back broken, far too short, or as an answer instead of your words, the app drops it
 and inserts what the voice model heard.

@@ -42,6 +42,9 @@ ai_editing = true
 model = "lfm25-muesli-v12-Q4_K_M.gguf"
 # The system prompt: what the text model is told to do. Empty uses the built-in one.
 prompt = ""
+# Examples that show the text model what to do, easiest to edit in the settings. Each one has a line
+# "Said: ..." and a line "Written: ...". "auto" uses the ones for the text model, "" uses none.
+examples = "auto"
 # Add a space after each insertion so the next one follows on cleanly.
 trailing_space = true
 

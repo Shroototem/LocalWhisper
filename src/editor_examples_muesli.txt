@@ -1,0 +1,14 @@
+Said: Um, see you at 7 o'clock.
+Written: See you at 7 o'clock.
+
+Said: Is 2:15 PM okay for you?
+Written: Is 2:15 PM okay for you?
+
+Said: It was $900, no, $950.
+Written: It was $950.
+
+Said: Ask Tom, I mean Lisa, about it.
+Written: Ask Lisa about it.
+
+Said: The code is 7 3 3 6.
+Written: The code is 7 3 3 6.
