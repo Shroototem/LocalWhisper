@@ -62,8 +62,7 @@ corrections. Pick either one in the settings, under Models.
 
 | Text model | Download | Notes |
 |---|---|---|
-| Qwen3.5 2B<br>`Qwen3.5-2B-Q4_0` | 1.2 GB | Default. Tidies text well, but misses some spoken corrections, such as "Saturday, I mean Sunday" |
-| Muesli cleanup, LFM2.5 1.2B<br>`lfm25-muesli-v12-Q4_K_M` | 731 MB | Smaller and faster, and catches far more spoken corrections. English only. Companies with a yearly revenue of 10 million dollars or more may not use it commercially, see its [license](https://huggingface.co/Muesli-HQ/lfm25-1.2b-muesli-cleanup-v12-gguf) |
+| Muesli cleanup, LFM2.5 1.2B<br>`lfm25-muesli-v12-Q4_K_M` | 731 MB | Default. Tidies text and applies spoken corrections. English only. Companies with a yearly revenue of 10 million dollars or more may not use it commercially, see its [license](https://huggingface.co/Muesli-HQ/lfm25-1.2b-muesli-cleanup-v12-gguf) |
 
 For other languages, add a Whisper model of your own, see below.
 

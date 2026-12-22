@@ -13,16 +13,14 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::SystemTime;
 
-const MUESLI_REPO: &str = "Muesli-HQ/lfm25-1.2b-muesli-cleanup-v12-gguf";
 const VAD_REPO: &str = "ggml-org/whisper-vad";
 const COHERE_REPO: &str = "handy-computer/cohere-transcribe-2.0-nano-gguf";
-const EDITOR_REPO: &str = "unsloth/Qwen3.5-2B-GGUF";
+const EDITOR_REPO: &str = "Muesli-HQ/lfm25-1.2b-muesli-cleanup-v12-gguf";
 /// The versions of these pages that have the files in `catalog`. A newer one may not.
-const VERSIONS: [(&str, &str); 4] = [
+const VERSIONS: [(&str, &str); 3] = [
     (VAD_REPO, "9ffd54a1e1ee413ddf265af9913beaf518d1639b"),
     (COHERE_REPO, "e964315c3683c5c767418452ccce0819f455ac11"),
-    (EDITOR_REPO, "f6d5376be1edb4d416d56da11e5397a961aca8ae"),
-    (MUESLI_REPO, "9f8b4e257d0f091da9396e06aa893538a823509e"),
+    (EDITOR_REPO, "9f8b4e257d0f091da9396e06aa893538a823509e"),
 ];
 pub const VAD_FILE: &str = "ggml-silero-v6.2.0.bin";
 
@@ -264,7 +262,7 @@ impl Model {
         }
         match self.repo.as_str() {
             COHERE_REPO => Some(Kind::Voice),
-            EDITOR_REPO | MUESLI_REPO => Some(Kind::Text),
+            EDITOR_REPO => Some(Kind::Text),
             _ if self.file.ends_with(".bin") => Some(Kind::Voice),
             _ => header_kind(&self.path()),
         }
@@ -385,12 +383,6 @@ fn catalog() -> Vec<Model> {
         ),
         m(
             EDITOR_REPO,
-            "Qwen3.5-2B-Q4_0.gguf",
-            1_214_873_856,
-            "cd70221bebaee0503e0f6717e174250cd7825aa88438b3aabec9ad55731d9bb1",
-        ),
-        m(
-            MUESLI_REPO,
             "lfm25-muesli-v12-Q4_K_M.gguf",
             730_898_432,
             "da13d32708d27d29446c895314e50aa7fb700b76460057fed2ad773e9fa9c258",

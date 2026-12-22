@@ -39,7 +39,7 @@ max_minutes = 15
 ai_editing = true
 # The text model that does it: a file in models/, see `localwhisper models`. Any GGUF chat model
 # works. If it needs its own instructions, put them in a .txt file with the same name next to it.
-model = "Qwen3.5-2B-Q4_0.gguf"
+model = "lfm25-muesli-v12-Q4_K_M.gguf"
 # The system prompt: what the text model is told to do. Empty uses the built-in one.
 prompt = ""
 # Add a space after each insertion so the next one follows on cleanly.
