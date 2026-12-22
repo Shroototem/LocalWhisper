@@ -89,9 +89,20 @@ pub fn set_text(text: &str, which: &[Which], transient: bool) -> Result<()> {
     Ok(())
 }
 
-/// Offer what `read` returned. Nothing empties the clipboard.
+/// Offer what `read` returned, unless another program has put something there since `set_text`.
+/// Nothing empties the clipboard.
 pub fn put_back(which: Which, data: Vec<Data>) -> Result<()> {
-    clipboard()?.offer(which, data)
+    let clipboard = clipboard()?;
+    let selection = clipboard.atoms.selection(which);
+    let owner = clipboard
+        .conn
+        .get_selection_owner(selection)?
+        .reply()?
+        .owner;
+    if owner != clipboard.window {
+        return Ok(());
+    }
+    clipboard.offer(which, data)
 }
 
 /// The content in every format, up to `limit` bytes.

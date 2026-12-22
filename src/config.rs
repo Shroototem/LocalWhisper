@@ -2,6 +2,7 @@ use crate::paths;
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 use serde_json::Value as Json;
+use std::io::Write;
 use toml_edit::{DocumentMut, Item, TableLike, Value, table};
 
 /// The settings file of a fresh start.
@@ -158,7 +159,18 @@ pub fn write(text: &str) -> Result<()> {
     // Editing the text drops the line ends of Windows.
     #[cfg(windows)]
     let text = text.replace("\r\n", "\n").replace('\n', "\r\n");
-    std::fs::write(&path, text).with_context(|| format!("writing {}", path.display()))
+    // A crash in between must not leave half a file. A link stays a link.
+    let path = path.canonicalize().unwrap_or(path);
+    let part = path.with_extension("toml.part");
+    let replace = || {
+        let mut file = std::fs::File::create(&part)?;
+        file.write_all(text.as_bytes())?;
+        file.sync_all()?;
+        std::fs::rename(&part, &path)
+    };
+    replace()
+        .inspect_err(|_| drop(std::fs::remove_file(&part)))
+        .with_context(|| format!("writing {}", path.display()))
 }
 
 /// Change one setting, such as "model.file".

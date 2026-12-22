@@ -5,16 +5,21 @@ use crate::config::{Insert, Method};
 use crate::x11;
 use crate::x11::clipboard::Which;
 use crate::x11::keyboard::Keyboard;
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, bail, ensure};
 use evdev::uinput::VirtualDevice;
 use evdev::{AttributeSet, EventType, InputEvent, KeyCode};
 use std::io::Read;
+use std::os::fd::AsRawFd;
 use std::thread::sleep;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use wl_clipboard_rs::{copy, paste};
 
 /// Clipboards bigger than this are not worth holding up a paste for.
 const MAX_SAVED: u64 = 64 << 20;
+/// For programs that do not answer.
+const PATIENCE: Duration = Duration::from_secs(1);
+/// For all formats together.
+const MAX_WAIT: Duration = Duration::from_secs(3);
 
 pub struct Inserter {
     cfg: Insert,
@@ -33,7 +38,8 @@ enum Keys {
 }
 
 enum Saved {
-    Wayland([Vec<copy::MimeSource>; 2]),
+    /// Also the text that was pasted.
+    Wayland(String, [Vec<copy::MimeSource>; 2]),
     X11([Vec<x11::clipboard::Data>; 2]),
 }
 
@@ -98,7 +104,7 @@ impl Inserter {
         };
         if self.cfg.restore_clipboard {
             let both = [paste::ClipboardType::Regular, paste::ClipboardType::Primary];
-            self.saved = Some(Saved::Wayland(both.map(save)));
+            self.saved = Some(Saved::Wayland(text.into(), both.map(save)));
         }
         // Terminals paste from the primary selection, everything else from the clipboard.
         set(text, copy::ClipboardType::Both, true)?;
@@ -111,7 +117,8 @@ impl Inserter {
         self.saved = None;
     }
 
-    /// Put back what was on the clipboard before the last paste.
+    /// Put back what was on the clipboard before the last paste, unless something else was copied
+    /// meanwhile.
     pub fn restore_clipboard(&mut self) {
         let Some(saved) = self.saved.take() else {
             return;
@@ -119,9 +126,13 @@ impl Inserter {
         // Slow apps fetch the clipboard a little after the key press.
         sleep(Duration::from_millis(500));
         match saved {
-            Saved::Wayland([regular, primary]) => {
-                restore(copy::ClipboardType::Regular, regular);
-                restore(copy::ClipboardType::Primary, primary);
+            Saved::Wayland(text, [regular, primary]) => {
+                if holds(paste::ClipboardType::Regular, &text) {
+                    restore(copy::ClipboardType::Regular, regular);
+                }
+                if holds(paste::ClipboardType::Primary, &text) {
+                    restore(copy::ClipboardType::Primary, primary);
+                }
             }
             Saved::X11([regular, primary]) => {
                 for (which, data) in [(Which::Regular, regular), (Which::Primary, primary)] {
@@ -159,6 +170,7 @@ fn save(which: paste::ClipboardType) -> Vec<copy::MimeSource> {
     let Ok(types) = paste::get_mime_types_ordered(which, paste::Seat::Unspecified) else {
         return Vec::new();
     };
+    let until = Instant::now() + MAX_WAIT;
     let mut left = MAX_SAVED;
     let mut out = Vec::new();
     for mime in types {
@@ -181,10 +193,9 @@ fn save(which: paste::ClipboardType) -> Vec<copy::MimeSource> {
         ) else {
             continue;
         };
-        let mut bytes = Vec::new();
-        if pipe.take(left + 1).read_to_end(&mut bytes).is_err() || bytes.len() as u64 > left {
+        let Ok(bytes) = receive(pipe, left, until) else {
             continue;
-        }
+        };
         left -= bytes.len() as u64;
         out.push(copy::MimeSource {
             source: copy::Source::Bytes(bytes.into()),
@@ -192,6 +203,46 @@ fn save(which: paste::ClipboardType) -> Vec<copy::MimeSource> {
         });
     }
     out
+}
+
+/// Read up to `limit` bytes from another program, which may be stuck.
+fn receive(mut pipe: impl Read + AsRawFd, limit: u64, until: Instant) -> Result<Vec<u8>> {
+    let mut bytes = Vec::new();
+    let mut piece = vec![0; 1 << 16];
+    loop {
+        let wait = until
+            .saturating_duration_since(Instant::now())
+            .min(PATIENCE);
+        let mut ready = libc::pollfd {
+            fd: pipe.as_raw_fd(),
+            events: libc::POLLIN,
+            revents: 0,
+        };
+        // SAFETY: `ready` is one valid entry, and the pipe is open.
+        match unsafe { libc::poll(&mut ready, 1, wait.as_millis() as i32) } {
+            0 => bail!("no answer"),
+            -1 => return Err(std::io::Error::last_os_error().into()),
+            _ => {}
+        }
+        let n = pipe.read(&mut piece)?;
+        if n == 0 {
+            return Ok(bytes);
+        }
+        bytes.extend_from_slice(&piece[..n]);
+        ensure!(bytes.len() as u64 <= limit, "too big");
+    }
+}
+
+/// Whether the pasted text is still there.
+fn holds(which: paste::ClipboardType, text: &str) -> bool {
+    match paste::get_contents(which, paste::Seat::Unspecified, paste::MimeType::Text) {
+        Ok((pipe, _)) => receive(pipe, text.len() as u64, Instant::now() + PATIENCE)
+            .is_ok_and(|now| now == text.as_bytes()),
+        // Something that is not text.
+        Err(paste::Error::NoMimeType) => false,
+        // Nothing that could be overwritten.
+        Err(_) => true,
+    }
 }
 
 fn restore(which: copy::ClipboardType, saved: Vec<copy::MimeSource>) {
@@ -224,6 +275,23 @@ fn press(device: &mut VirtualDevice, keys: &[KeyCode]) -> Result<()> {
 /// Before the process ends: no key stays down.
 pub fn let_go() {
     x11::keyboard::let_go();
+}
+
+/// A program that never hands over its clipboard must not stop the dictation.
+#[cfg(test)]
+#[test]
+fn gives_up_on_stuck_programs() {
+    let pair = || std::os::unix::net::UnixStream::pair().unwrap();
+    let soon = || Instant::now() + Duration::from_millis(100);
+    let (stuck, _open) = pair();
+    assert!(receive(stuck, 10, soon()).is_err());
+
+    for (limit, fits) in [(4, false), (5, true)] {
+        let (reader, mut writer) = pair();
+        std::io::Write::write_all(&mut writer, b"hello").unwrap();
+        drop(writer);
+        assert_eq!(receive(reader, limit, soon()).is_ok(), fits);
+    }
 }
 
 /// Whether these settings can work.

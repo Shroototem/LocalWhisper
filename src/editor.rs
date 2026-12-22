@@ -15,8 +15,9 @@ use llama_cpp_2::token::LlamaToken;
 use minijinja::{Error, ErrorKind, context};
 use std::num::NonZeroU32;
 use std::path::Path;
-use std::sync::OnceLock;
-use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
+use std::sync::{Arc, OnceLock};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -56,6 +57,8 @@ pub struct Editor {
     requests: Option<Sender<String>>,
     replies: Receiver<Result<String>>,
     thread: Option<JoinHandle<()>>,
+    /// Goes up whenever the model has got further.
+    steps: Arc<AtomicU64>,
 }
 
 impl Editor {
@@ -66,8 +69,10 @@ impl Editor {
         let (outbox, replies) = channel();
         let path = paths::models().join(file);
         let style = instructions(file).with(prompt);
+        let steps = Arc::new(AtomicU64::new(0));
+        let counter = steps.clone();
         let thread = std::thread::spawn(move || {
-            if let Err(e) = serve(&path, &style, use_gpu, inbox, &outbox) {
+            if let Err(e) = serve(&path, &style, use_gpu, counter, inbox, &outbox) {
                 let _ = outbox.send(Err(e));
             }
         });
@@ -75,6 +80,7 @@ impl Editor {
             requests: Some(requests),
             replies,
             thread: Some(thread),
+            steps,
         };
         // The very first start compiles GPU programs, which takes up to a minute or two.
         this.reply(Duration::from_secs(300))
@@ -90,7 +96,7 @@ impl Editor {
             requests
                 .send(piece.to_string())
                 .map_err(|_| anyhow!("the AI editor has stopped"))?;
-            let edited = self.reply(Duration::from_secs(15))?;
+            let edited = self.reply(Duration::from_secs(30))?;
             if !out.is_empty() && !edited.is_empty() {
                 out.push(' ');
             }
@@ -99,12 +105,26 @@ impl Editor {
         Ok(out)
     }
 
-    fn reply(&mut self, limit: Duration) -> Result<String> {
-        self.replies.recv_timeout(limit).map_err(|_| {
+    /// Without a graphics card, long text takes a while. So this only gives up when nothing has
+    /// happened for as long as `patience`.
+    fn reply(&mut self, patience: Duration) -> Result<String> {
+        let mut before = self.steps.load(Ordering::Relaxed);
+        loop {
+            match self.replies.recv_timeout(patience) {
+                Ok(reply) => return reply,
+                Err(RecvTimeoutError::Timeout) => {
+                    let now = self.steps.load(Ordering::Relaxed);
+                    if now != before {
+                        before = now;
+                        continue;
+                    }
+                }
+                Err(RecvTimeoutError::Disconnected) => {}
+            }
             // Never wait for a thread that is stuck.
             self.thread = None;
-            anyhow!("the AI editor did not answer")
-        })?
+            bail!("the AI editor did not answer");
+        }
     }
 }
 
@@ -199,6 +219,7 @@ fn serve(
     path: &Path,
     style: &Style,
     use_gpu: bool,
+    steps: Arc<AtomicU64>,
     inbox: Receiver<String>,
     outbox: &Sender<Result<String>>,
 ) -> Result<()> {
@@ -211,7 +232,7 @@ fn serve(
         params = params.with_devices(&[])?;
     }
     let model = LlamaModel::load_from_file(backend, path, &params)?;
-    let mut session = Session::new(backend, &model, style)?;
+    let mut session = Session::new(backend, &model, style, steps)?;
     // This compiles the GPU programs now, not in the middle of a dictation. It also shows whether
     // the model can do the job at all.
     session.practise().context("this model cannot edit text")?;
@@ -234,10 +255,16 @@ struct Session<'m> {
     start: Option<SeqState>,
     suffix: Vec<LlamaToken>,
     growth: usize,
+    steps: Arc<AtomicU64>,
 }
 
 impl<'m> Session<'m> {
-    fn new(backend: &LlamaBackend, model: &'m LlamaModel, style: &Style) -> Result<Self> {
+    fn new(
+        backend: &LlamaBackend,
+        model: &'m LlamaModel,
+        style: &Style,
+        steps: Arc<AtomicU64>,
+    ) -> Result<Self> {
         let params = LlamaContextParams::default()
             .with_n_ctx(NonZeroU32::new(CONTEXT as u32))
             .with_n_batch(CONTEXT as u32);
@@ -253,6 +280,7 @@ impl<'m> Session<'m> {
             start: None,
             suffix,
             growth: style.growth,
+            steps,
         };
         this.feed(&prefix, 0, false)?;
         if model.is_hybrid() || model.is_recurrent() {
@@ -272,6 +300,7 @@ impl<'m> Session<'m> {
             self.batch.add(token, (at + i) as i32, &[0], want)?;
         }
         self.ctx.decode(&mut self.batch)?;
+        self.steps.fetch_add(1, Ordering::Relaxed);
         Ok(())
     }
 

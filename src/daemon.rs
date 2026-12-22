@@ -3,7 +3,7 @@
 use crate::audio::{self, Cue, Level, Recorder};
 use crate::config::{self, Config};
 use crate::hotkey::Hotkeys;
-use crate::hush::Hush;
+use crate::hush::{self, Hush};
 use crate::keys::Key;
 use crate::models::{self, Kind, Model, VAD_FILE};
 use crate::overlay::{Overlay, Show};
@@ -133,6 +133,8 @@ pub fn run(cfg: Config) -> Result<()> {
     let program = std::env::current_exe()?;
     let (tx, rx) = channel();
     let listener = Listener::open()?;
+    // If the app was killed together with the process that watches over it.
+    hush::release_stale();
     serve(listener, tx.clone());
     #[cfg(target_os = "linux")]
     {
@@ -229,23 +231,10 @@ impl Daemon {
             if let Some(download) = &mut self.download {
                 download.measure();
             }
+            self.end_long_recording();
             let event = match rx.recv_timeout(Duration::from_secs(1)) {
                 Ok(event) => event,
-                Err(RecvTimeoutError::Timeout) => {
-                    let limit = Duration::from_secs(self.cfg.audio.max_minutes.max(1) * 60);
-                    if self
-                        .recording
-                        .as_ref()
-                        .is_some_and(|r| r.started.elapsed() > limit)
-                    {
-                        notify(
-                            "Recording stopped",
-                            "It reached the time limit from the settings.",
-                        );
-                        self.finish();
-                    }
-                    continue;
-                }
+                Err(RecvTimeoutError::Timeout) => continue,
                 Err(RecvTimeoutError::Disconnected) => return,
             };
             match event {
@@ -278,6 +267,19 @@ impl Daemon {
     }
 
     // ---- dictation
+
+    fn end_long_recording(&mut self) {
+        let limit = Duration::from_secs(self.cfg.audio.max_minutes.max(1) * 60);
+        let recording = self.recording.as_ref();
+        if recording.is_some_and(|r| r.started.elapsed() > limit) {
+            notify(
+                "Recording stopped",
+                "It reached the time limit from the settings.",
+            );
+            self.finish();
+            self.refresh_tray();
+        }
+    }
 
     fn key(&mut self, key: Key) {
         let tap = Duration::from_millis(self.cfg.hotkey.tap_ms);
@@ -421,6 +423,16 @@ impl Daemon {
                         notify("Text copied, press Ctrl+V to paste it", &why);
                         true
                     }
+                    Outcome::Stuck(text, why) => {
+                        self.last_text = Some(text);
+                        notify(
+                            "The text could not be inserted",
+                            &format!(
+                                "Get it with \"Copy last transcript\" in the tray menu. {why}"
+                            ),
+                        );
+                        true
+                    }
                     Outcome::Failed(why) => {
                         notify("Dictation failed", &why);
                         true
@@ -428,6 +440,18 @@ impl Daemon {
                 };
                 if failed && self.recording.is_none() {
                     self.overlay.show(Show::Error);
+                }
+            }
+            Report::NotLoaded(e) => {
+                let recording = self.recording.is_some();
+                if recording {
+                    // Better now than after a long speech that nothing can be made of.
+                    self.cancel();
+                }
+                // A dictation that is still waiting tries again and reports for itself.
+                if recording || self.jobs == 0 {
+                    self.overlay.show(Show::Error);
+                    notify("The voice model did not load", &format!("{e:#}"));
                 }
             }
             Report::Model(Ok(file)) => {
@@ -532,7 +556,11 @@ impl Daemon {
     fn apply(&mut self, mut new: Config) -> Result<()> {
         insert::check(&new.insert)?;
         stt::check_language(&new.model.language)?;
-        models::find(&new.text.model)?;
+        // A model that went missing must not keep the other settings from being changed.
+        let starts = new.text.ai_editing && !self.cfg.text.ai_editing;
+        if starts || new.text.model != self.cfg.text.model {
+            models::find(&new.text.model)?;
+        }
         if new.hotkey.key != self.cfg.hotkey.key {
             self.rebind(&new.hotkey.key)?;
         } else if self.hotkeys.is_none() {
@@ -818,8 +846,9 @@ impl Daemon {
             }
             Err(_) if cancelled => {}
             Err(e) => {
-                self.wanted = None;
-                self.wanted_text = None;
+                for wanted in [&mut self.wanted, &mut self.wanted_text] {
+                    wanted.take_if(|file| *file == model.file);
+                }
                 self.message = format!("The download failed: {e:#}");
                 notify("Model download failed", &format!("{e:#}"));
             }

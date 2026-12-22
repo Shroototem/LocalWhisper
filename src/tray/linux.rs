@@ -17,7 +17,9 @@ pub fn start(view: View, send: impl Fn(Action) + Send + 'static) -> Option<Icon>
         view,
         send: Box::new(send),
     };
-    tray.spawn()
+    // At login the panel may start after this. Then the icon appears as soon as there is one.
+    tray.assume_sni_available(true)
+        .spawn()
         .inspect_err(|e| eprintln!("tray icon unavailable: {e}"))
         .ok()
         .map(Icon)

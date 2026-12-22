@@ -9,12 +9,21 @@ use std::collections::BTreeMap;
 use std::fs::{self, File, OpenOptions};
 use std::io::{BufReader, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::SystemTime;
 
 const MUESLI_REPO: &str = "Muesli-HQ/lfm25-1.2b-muesli-cleanup-v12-gguf";
 const VAD_REPO: &str = "ggml-org/whisper-vad";
 const COHERE_REPO: &str = "handy-computer/cohere-transcribe-2.0-nano-gguf";
 const EDITOR_REPO: &str = "unsloth/Qwen3.5-2B-GGUF";
+/// The versions of these pages that have the files in `catalog`. A newer one may not.
+const VERSIONS: [(&str, &str); 4] = [
+    (VAD_REPO, "9ffd54a1e1ee413ddf265af9913beaf518d1639b"),
+    (COHERE_REPO, "e964315c3683c5c767418452ccce0819f455ac11"),
+    (EDITOR_REPO, "f6d5376be1edb4d416d56da11e5397a961aca8ae"),
+    (MUESLI_REPO, "9f8b4e257d0f091da9396e06aa893538a823509e"),
+];
 pub const VAD_FILE: &str = "ggml-silero-v6.2.0.bin";
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq)]
@@ -77,6 +86,7 @@ impl Part {
     fn download(
         &self,
         repo: &str,
+        version: &str,
         folder: &Path,
         cancel: &AtomicBool,
         mut progress: impl FnMut(u64),
@@ -96,7 +106,7 @@ impl Part {
             done = 0;
         }
         if done < self.size {
-            let response = hub::get(&hub::file(repo, &self.path), done)
+            let response = hub::get(&hub::file(repo, version, &self.path), done)
                 .with_context(|| format!("downloading {}", self.name()))?;
             if done > 0 && response.status() != 206 {
                 out.set_len(0)?;
@@ -249,15 +259,14 @@ impl Model {
         if self.repo == VAD_REPO || self.file == VAD_FILE {
             return None;
         }
-        let kinds = saved_kinds();
-        if let Some(kind) = kinds.get(&self.file) {
+        if let Some(kind) = saved_kinds().get(&self.file) {
             return Some(*kind);
         }
         match self.repo.as_str() {
             COHERE_REPO => Some(Kind::Voice),
             EDITOR_REPO | MUESLI_REPO => Some(Kind::Text),
             _ if self.file.ends_with(".bin") => Some(Kind::Voice),
-            _ => gguf::kind(BufReader::new(File::open(self.path()).ok()?)).ok()?,
+            _ => header_kind(&self.path()),
         }
     }
 
@@ -269,6 +278,24 @@ impl Model {
         }
         let exact = bare(&self.file);
         format!("{} - {exact} ({size})", readable(exact))
+    }
+}
+
+/// What the header of a GGUF file says. Remembered, because the settings window asks twice a second.
+fn header_kind(path: &Path) -> Option<Kind> {
+    type Known = BTreeMap<PathBuf, (SystemTime, u64, Option<Kind>)>;
+    static KNOWN: Mutex<Known> = Mutex::new(BTreeMap::new());
+    let file = File::open(path).ok()?;
+    let about = file.metadata().ok()?;
+    let (changed, size) = (about.modified().ok()?, about.len());
+    let mut known = KNOWN.lock().unwrap();
+    match known.get(path) {
+        Some((c, s, kind)) if (*c, *s) == (changed, size) => *kind,
+        _ => {
+            let kind = gguf::kind(BufReader::new(file)).ok().flatten();
+            known.insert(path.into(), (changed, size, kind));
+            kind
+        }
     }
 }
 
@@ -598,10 +625,14 @@ pub fn download(
         false => paths::models(),
     };
     fs::create_dir_all(&folder)?;
+    // What the user picks was looked up just before.
+    let known = VERSIONS.iter().find(|(repo, _)| *repo == model.repo);
+    let version = known.filter(|_| model.parts.is_empty());
+    let version = version.map_or("main", |(_, version)| version);
     let mut before = 0;
     let mut arrived = Vec::new();
     for part in parts {
-        let path = part.download(&model.repo, &folder, cancel, |done| {
+        let path = part.download(&model.repo, version, &folder, cancel, |done| {
             progress(before + done, model.size)
         })?;
         arrived.push(path);

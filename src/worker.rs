@@ -38,11 +38,15 @@ pub enum Outcome {
     },
     /// The text could not be inserted, but it is on the clipboard.
     Copied(String, String),
+    /// Not even that worked.
+    Stuck(String, String),
     Failed(String),
 }
 
 pub enum Report {
     Job(Outcome),
+    /// The voice model did not load, outside of a job.
+    NotLoaded(anyhow::Error),
     /// The voice model that is now in use, or why switching failed.
     Model(Result<String>),
     /// The text model that is now in use, or why switching failed.
@@ -132,6 +136,10 @@ impl State {
             if let Some(why) = self.trouble.take() {
                 report(Report::NoEditor(why));
             }
+            if !self.listening {
+                // By now the GPU has all it needs, or nothing is to be done for a while.
+                llama_cpp_sys_2::shaders::free();
+            }
             let loaded = self.engine.is_some() || self.editor.is_some();
             let idle = match self.cfg.model.unload_after_minutes {
                 _ if self.listening || !loaded => Duration::MAX,
@@ -146,7 +154,7 @@ impl State {
                 Ok(job @ (Job::Start | Job::Listen)) => {
                     self.listening = matches!(job, Job::Listen);
                     if let Err(e) = self.warm() {
-                        report(Report::Job(Outcome::Failed(format!("{e:#}"))));
+                        report(Report::NotLoaded(e));
                     }
                 }
                 Ok(Job::Transcribe(audio)) => {
@@ -156,8 +164,6 @@ impl State {
                         .unwrap_or_else(|e| Outcome::Failed(format!("{e:#}")));
                     report(Report::Job(outcome));
                     self.inserter.restore_clipboard();
-                    // By now the GPU has all it needs.
-                    llama_cpp_sys_2::shaders::free();
                 }
                 Ok(Job::Simulate(text)) => {
                     self.warm_editor();
@@ -178,7 +184,7 @@ impl State {
                     self.editor = None;
                     self.editor_failed = false;
                     if let Err(e) = self.warm() {
-                        report(Report::Job(Outcome::Failed(format!("{e:#}"))));
+                        report(Report::NotLoaded(e));
                     }
                 }
                 Ok(Job::Configure(cfg)) => self.configure(*cfg),
@@ -194,7 +200,6 @@ impl State {
     fn unload(&mut self) {
         self.engine = None;
         self.editor = None;
-        llama_cpp_sys_2::shaders::free();
         // Otherwise the C library keeps much of it for later use.
         #[cfg(target_os = "linux")]
         unsafe {
@@ -322,8 +327,10 @@ impl State {
             Ok(()) => Ok(Outcome::Inserted(output)),
             Err(e) => {
                 self.inserter.forget_clipboard();
-                insert::copy(&output)?;
-                Ok(Outcome::Copied(output, format!("{e:#}")))
+                Ok(match insert::copy(&output) {
+                    Ok(()) => Outcome::Copied(output, format!("{e:#}")),
+                    Err(e) => Outcome::Stuck(output, format!("{e:#}")),
+                })
             }
         }
     }

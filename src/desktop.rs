@@ -3,6 +3,8 @@
 use anyhow::{Context, Result};
 use std::collections::HashMap;
 use std::process::Command;
+use std::sync::mpsc::channel;
+use std::time::Duration;
 use zbus::blocking::Connection;
 use zbus::zvariant::{OwnedValue, Value};
 
@@ -39,7 +41,17 @@ pub fn font() -> Result<(Vec<u8>, u32)> {
     Ok((std::fs::read(file)?, index.trim().parse::<u32>()? & 0xffff))
 }
 
+/// Normally takes a few milliseconds. But the desktop may be stuck, or not ready yet at login, and
+/// dictation must not wait for that.
 pub fn notify(title: &str, body: &str) -> Result<()> {
+    let (title, body) = (title.to_string(), body.to_string());
+    let (done, result) = channel();
+    std::thread::spawn(move || done.send(show(&title, &body)));
+    let result = result.recv_timeout(Duration::from_millis(500));
+    result.context("the desktop does not answer")?
+}
+
+fn show(title: &str, body: &str) -> Result<()> {
     let hints = HashMap::<&str, Value>::new();
     Connection::session()?.call_method(
         Some("org.freedesktop.Notifications"),

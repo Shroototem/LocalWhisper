@@ -12,6 +12,7 @@ use crate::x11;
 use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 use std::process::Command;
+use std::time::{Duration, Instant};
 use zbus::blocking::{Connection, MessageIterator, Proxy, fdo::DBusProxy};
 
 const SERVICE: &str = "org.kde.kglobalaccel";
@@ -109,7 +110,15 @@ impl Kde {
     fn register(key: &str, take: bool, on_key: impl Fn(Key) + Send + 'static) -> Result<Self> {
         keys::parse(key)?;
         let conn = Connection::session()?;
-        if !DBusProxy::new(&conn)?.name_has_owner(SERVICE.try_into()?)? {
+        let bus = DBusProxy::new(&conn)?;
+        let there = || -> Result<bool> { Ok(bus.name_has_owner(SERVICE.try_into()?)?) };
+        // At login KDE may still be starting.
+        let kde = std::env::var("XDG_CURRENT_DESKTOP").is_ok_and(|names| names.contains("KDE"));
+        let until = Instant::now() + Duration::from_secs(if kde { 10 } else { 0 });
+        while !there()? && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(250));
+        }
+        if !there()? {
             bail!("no KDE shortcut service here; bind a key to `localwhisper toggle` yourself");
         }
         let accel = Proxy::new(&conn, SERVICE, "/kglobalaccel", "org.kde.KGlobalAccel")?;

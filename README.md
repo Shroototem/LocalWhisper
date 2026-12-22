@@ -189,7 +189,7 @@ put `use_gpu = false` in `config.toml`.
 ## How it works
 
 `src/` is the app: `audio` records, `stt` finds speech (Silero) and transcribes it (whisper.cpp for
-`.bin` files, transcribe.cpp for GGUF), `text` and `editor` clean it up (rules, and a language model
+`.bin` files, transcribe.cpp for GGUF), `text` and `editor` clean it up (with a language model
 through llama.cpp), `insert` pastes it and restores your clipboard, `daemon` ties it together, and
 `supervisor` restarts it after a crash.
 For that last part the app runs as two processes of the same program: a tiny watcher and the app.

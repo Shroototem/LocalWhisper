@@ -38,10 +38,15 @@ fn site() -> String {
 /// Ask for a page or file, from byte `from` on.
 pub fn get(path: &str, from: u64) -> Result<ureq::http::Response<ureq::Body>> {
     // Fails when it is already installed, which is fine.
+    // Deprecated for its lack of post-quantum algorithms. The library that has them is far bigger,
+    // and all that goes over the line here is public.
+    #[allow(deprecated)]
     let _ = rustls::crypto::ring::default_provider().install_default();
     let agent: ureq::Agent = ureq::Agent::config_builder()
         .timeout_connect(Some(Duration::from_secs(15)))
         .timeout_recv_response(Some(Duration::from_secs(30)))
+        // Not for the whole file: only for a connection that has gone silent.
+        .timeout_per_read(Some(Duration::from_secs(30)))
         .user_agent("localwhisper")
         .build()
         .into();
@@ -57,9 +62,9 @@ pub fn get(path: &str, from: u64) -> Result<ureq::http::Response<ureq::Body>> {
     }
 }
 
-/// The address of a file, for [`get`].
-pub fn file(repo: &str, path: &str) -> String {
-    format!("{repo}/resolve/main/{path}")
+/// The address of a file, for [`get`]. `version` is "main" for the newest.
+pub fn file(repo: &str, version: &str, path: &str) -> String {
+    format!("{repo}/resolve/{version}/{path}")
 }
 
 fn json(path: &str) -> Result<Json> {
@@ -240,7 +245,7 @@ fn ready_made(
 /// Read only the start of a file, to see what it is for.
 fn kind(model: &Model) -> Result<Option<Kind>> {
     let first = &model.parts[0].path;
-    let answer = get(&file(&model.repo, first), 0)?;
+    let answer = get(&file(&model.repo, "main", first), 0)?;
     let mut start = BufReader::new(answer.into_body().into_reader());
     if first.ends_with(".bin") {
         let mut magic = [0; 4];
@@ -270,7 +275,7 @@ fn convertible(repo: &str, name: &str, all: &[Part]) -> Result<Option<(Model, Ki
     let Some(first) = first.filter(|_| all.iter().any(|f| f.path == "config.json")) else {
         return Ok(None);
     };
-    let kind = match convert::check(&json(&file(repo, "config.json"))?) {
+    let kind = match convert::check(&json(&file(repo, "main", "config.json"))?) {
         Ok("qwen2" | "qwen3" | "qwen3_5") => Kind::Text,
         Ok(_) => Kind::Voice,
         Err(_) => return Ok(None),
