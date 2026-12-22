@@ -1,217 +1,180 @@
 # LocalWhisper
 
-Free, private voice typing for any window on Linux and Windows, written in Rust. Hold a key, speak, let go, and
-clean text appears where your cursor is. Speech recognition and AI editing both run on your own GPU.
-Nothing you say leaves this machine.
+**Free, private voice typing for any window on Linux and Windows.** Hold a key, speak, let go, and clean
+text appears where your cursor is.
 
-## Use it
+- **Private.** Speech recognition and AI editing run on your own computer. Nothing you say leaves it.
+- **Understands corrections.** "Meet at 2, actually scratch that, at 3" becomes "Meet at 3."
+- **Portable.** One program in one folder, with its models and settings.
+- **Your choice of models.** Use the built-in picks or add your own from Hugging Face.
+
+## Quick start
+
+You need Rust, CMake, Clang, a C++ compiler and a GPU with Vulkan drivers.
 
 ```
+git clone https://github.com/Shroototem/LocalWhisper.git
+cd LocalWhisper
+./build.sh
 ./localwhisper
 ```
 
+The first start downloads the two models, about 1.1 GB. For Windows, see [below](#windows).
+
 | Do this | Result |
 |---|---|
-| Hold **Meta+Space**, speak, release | The text is typed into the focused window |
-| Tap **Meta+Space** | Hands-free recording (blue bars); tap again to finish |
-| **Esc** while recording | Throws the recording away |
-| Say "meet at 2, actually scratch that, at 3" | Inserts only the corrected text |
+| Hold **Meta+Space**, speak, release | Your words are typed into the focused window |
+| Tap **Meta+Space** | Hands-free recording; tap again to finish |
+| Press **Esc** while recording | Throws the recording away |
 
-Only the text model changes your words. With AI editing off, you get exactly what the voice model
-heard.
+Click the tray icon for the settings, your last transcript, and to quit. It is blue when ready and red
+while it listens.
 
-Click the tray icon, with either button, for its menu: settings, start or finish a dictation, copy
-the last transcript, quit. The icon is blue when ready and red while it listens.
+## Settings
 
-**Settings...** opens one window with every setting: dictation key, microphone, voice and text model,
-language, AI editing, sounds, start at login and so on. Changes apply at once.
+Everything is in one window, and changes apply at once.
 
-### Changing the dictation key
+- **Dictation key:** click it and press any key, combination or mouse button. While it is the dictation
+  key, it does nothing else. If another program uses it, LocalWhisper borrows it and gives it back later.
+- **AI editing:** removes filler words and applies spoken corrections. English only. If an edit looks
+  broken, you get what the voice model heard instead. That check is looser with your own system prompt.
+- **System prompt and examples:** tell and show the text model how to edit. Each example is a `Said:` line
+  and a `Written:` line. "Reset" brings back the originals.
 
-In the settings, click the dictation key and press the new one: any key, a combination like
-**Meta+E**, or a mouse button. Esc cancels, and left and right click are ignored.
-
-- If another program already uses the key, you are asked first. LocalWhisper only borrows it: the
-  other program gets it back when you pick another key or quit. On X11 it does so without asking.
-- A mouse button does nothing else while it is the dictation key. Button 5, for example, no longer
-  goes forward in the browser until you pick another key or quit.
-- The same goes for a plain key like **F**: you could no longer type it.
-
-## Everything is in this folder
+<details>
+<summary>Files in the folder</summary>
 
 | Path | What it is |
 |---|---|
-| `localwhisper` | The whole app, in one program |
-| `models/` | Speech and editing models |
-| `config.toml` | The same settings as text. Run `./localwhisper reload` after editing it by hand |
-| `history.jsonl` | Your transcripts. Turn this off under `[history]` |
+| `localwhisper` | The whole app |
+| `models/` | Voice and text models |
+| `config.toml` | The settings as text. Run `./localwhisper reload` after editing it by hand |
+| `history.jsonl` | Your transcripts, unless you turn "Keep a history" off |
+| `borrowed.json` | Only there while a key is borrowed, to give it back even after a crash |
 
-Move or copy the folder anywhere. Only these live outside it: the optional autostart entry (turn it
-on again after moving), the shortcut in KDE's settings, and a socket in `$XDG_RUNTIME_DIR` while the
-app runs. `borrowed.json` appears while a key or mouse button is borrowed, so that it can be given
-back even after a crash.
+You can move the folder anywhere. Turn "Start at login" off and on again afterwards. Outside the folder
+there are only that autostart entry, the shortcut in KDE's settings, and a socket while the app runs.
+
+</details>
 
 ## Models
 
-The voice model turns speech into text. The text model then tidies that text and applies spoken
-corrections. Pick either one in the settings, under Models.
+| Default model | Job | Size | Languages |
+|---|---|---|---|
+| Cohere Transcribe 2.0 Nano | Turns speech into text | 335 MB | English, French, German, Italian, Spanish, Portuguese, Greek, Dutch, Polish, Chinese, Japanese, Korean, Vietnamese, Arabic |
+| Muesli cleanup, LFM2.5 1.2B | Tidies the text | 731 MB | English |
 
-| Voice model | Download | Notes |
-|---|---|---|
-| Cohere Transcribe 2.0 Nano<br>`cohere-transcribe-2.0-nano-Q4_K_M` | 335 MB | Default. Knows 14 languages: English, French, German, Italian, Spanish, Portuguese, Greek, Dutch, Polish, Chinese, Japanese, Korean, Vietnamese and Arabic |
+Companies with a yearly revenue of 10 million dollars or more may not use the Muesli model commercially, see its
+[license](https://huggingface.co/Muesli-HQ/lfm25-1.2b-muesli-cleanup-v12-gguf).
 
-| Text model | Download | Notes |
-|---|---|---|
-| Muesli cleanup, LFM2.5 1.2B<br>`lfm25-muesli-v12-Q4_K_M` | 731 MB | Default. Tidies text and applies spoken corrections. English only. Companies with a yearly revenue of 10 million dollars or more may not use it commercially, see its [license](https://huggingface.co/Muesli-HQ/lfm25-1.2b-muesli-cleanup-v12-gguf) |
-
-For other languages, add a Whisper model of your own, see below.
-
-The lists show a readable name, then the exact one with its quantization. A model that is missing is
-downloaded when you pick it, and the settings show how far it is and how fast. The trash icon next to
-a model deletes it, once you picked another one. All model files are checksum-verified.
-
-The first time a model is used after an update of the app or the graphics driver, loading it takes
-longer: about 20 seconds for each of the two.
-
-### Your own model
-
-Press **Add your own...** in the settings to choose a file or paste a name from Hugging Face, run
-`./localwhisper models add FILE`, or copy the file into `models/` yourself.
+**To add your own,** press "Add your own..." in the settings, then choose a file or paste a name from
+[Hugging Face](https://huggingface.co/models), such as `nvidia/parakeet-tdt-0.6b-v3`. For other languages,
+add a Whisper model.
 
 | Format | Voice models | Text models |
 |---|---|---|
-| GGUF (`.gguf`) | Those made for [transcribe.cpp](https://github.com/handy-computer/transcribe.cpp): Whisper, Cohere Transcribe, Parakeet, Canary, Qwen3-ASR, Voxtral, Moonshine, Granite Speech and more | Any chat model for llama.cpp |
+| GGUF | Made for [transcribe.cpp](https://github.com/handy-computer/transcribe.cpp): Whisper, Parakeet, Canary, Voxtral, Moonshine and more | Any chat model for llama.cpp |
 | safetensors | Whisper, Cohere Transcribe 2 | Qwen2, Qwen3, Qwen3.5 |
 | whisper.cpp (`.bin`) | Whisper | |
 
-LocalWhisper finds out by itself what a file is for.
+<details>
+<summary>Tips for your own models</summary>
 
-To get one from [Hugging Face](https://huggingface.co/models), paste its name, such as
-`nvidia/parakeet-tdt-0.6b-v3`, under **Add your own...** and pick one of its files. It is
-downloaded, named after the model and its quantization, and used at once.
-`./localwhisper models add NAME` does the same with the file marked `*`.
+- **Text models:** small ones trained to clean up dictation work best. `hpal007/utter-dictation-cleanup-GGUF`
+  and `Muesli-HQ/qwen35-0.8b-muesli-cleanup-v12-gguf` need no further setup.
+- **Own instructions:** if a text model was trained with its own, put them next to it in a text file with the
+  same name, such as `models/my-model.txt` for `models/my-model.gguf`.
+- **No usable files on a page:** you are offered a GGUF version of the same model made by someone else. The
+  list says where it is from.
+- **Terms to accept:** download such models on their page, then add the file.
+- **safetensors:** keep the `.json` files from the download page next to the file, and add it in the settings.
+  Copying it into `models/` is not enough. It is converted once, to about half the size or less.
+- **Several parts:** this works for text models, but not for voice models in GGUF format.
+- **Slow first load:** after an update of the app or the graphics driver, each model takes about 20 seconds
+  longer once.
 
-- If the page has no files that work here, you get a GGUF version of exactly that model made by
-  someone else. The list says where it is from.
-- A text model in several parts (`-00001-of-00003`) is one entry in the list, and all parts are
-  downloaded. Voice models in several GGUF files do not work.
-- Models that ask you to accept terms first have to be downloaded on their page.
-- A safetensors model is converted once, to a GGUF file with 8 bits per number, which is about half
-  the size or less. Keep the `.json` files from its download page next to it, and add it with the
-  button or the command, because copying it into `models/` is not enough. For other kinds of
-  safetensors models, look for a GGUF version.
-- Voice models other than Whisper may know fewer languages. If yours does not know the language you
-  picked, it tries to detect it.
-- For text, small models that were trained to clean up dictation do better than general ones, which
-  miss some spoken corrections. Two that work without further setup are
-  `hpal007/utter-dictation-cleanup-GGUF` and `Muesli-HQ/qwen35-0.8b-muesli-cleanup-v12-gguf`. If yours was
-  trained with its own instructions, put them in a text file with the same name next to it, such as
-  `models/my-model.txt` for `models/my-model.gguf`.
-- "System prompt" in the settings is what the text model is told to do. You can edit it there, and
-  "Reset" brings back the original.
-- "Examples" below it shows the text model what to do. Change them or add your own: a line that starts
-  with `Said:` and one that starts with `Written:`. They are used with your own system prompt too, so
-  change them if they do not fit it. An empty box means no examples.
-
-If an edit comes back broken, far too short, or as an answer instead of your words, the app drops it
-and inserts what the voice model heard.
+</details>
 
 ## Commands
 
-`./localwhisper --help` lists them all. The useful ones:
-
 ```
-./localwhisper toggle                  # bind this to a key on Wayland desktops other than KDE
-./localwhisper settings                # open the settings window
-./localwhisper status
+./localwhisper toggle                  # start or finish a dictation
 ./localwhisper last                    # print the last transcript
+./localwhisper transcribe file.wav     # transcribe a 16 kHz WAV file
 ./localwhisper simulate "some text"    # insert text as if you had said it
-./localwhisper transcribe file.wav     # 16 kHz WAV
+./localwhisper --help                  # all commands
 ```
 
-## Build
+## Requirements
 
-Needs Rust, CMake, Clang and a C++ compiler. The Vulkan and SPIR-V headers are included.
+- **Processor:** any PC processor with AVX2, so most since about 2015.
+- **Graphics:** any GPU with Vulkan drivers. It also works without one, but much slower: turn off "Use the
+  graphics card".
+- **Linux:** glibc 2.35 or newer (Ubuntu 22.04), with X11 or with a Wayland desktop such as KDE Plasma,
+  Hyprland or Sway. On Wayland, only KDE Plasma 6.8 has been tested.
+- **Windows:** 64-bit Windows 10 or 11.
+
+**Wayland without KDE:** holding a key does not work there. Bind `./localwhisper toggle` to a key in your
+desktop's settings instead.
+
+**Text is only copied, not pasted?** On Wayland, LocalWhisper needs write access to `/dev/uinput`. Steam and KDE
+Connect set this up. To do it yourself, put this line in `/etc/udev/rules.d/60-uinput.rules` and reboot:
 
 ```
-./build.sh
+KERNEL=="uinput", SUBSYSTEM=="misc", TAG+="uaccess", OPTIONS+="static_node=uinput"
 ```
-
-The result also runs on older systems, down to glibc 2.35 (Ubuntu 22.04). `src/old_systems.cpp` has
-the stand-ins for that, and `build.sh` stops if something newer slips in.
-
-From nothing that takes a bit over a minute on 24 threads, and about 15 seconds after a change. While
-working on the code, `cargo build` and `cargo test` take a second or two. `cargo test -- --ignored`
-also runs the real models on a short clip.
-
-`target/` only speeds up the next build and can be deleted.
 
 ## Windows
 
-For 64-bit Windows 10 and 11. On a Linux PC, this builds `localwhisper.exe` and puts it in this folder:
+Build `localwhisper.exe` on a Linux PC with CMake and Clang. The other tools are downloaded once, about
+240 MB, into `~/.cache/localwhisper/windows-tools`.
 
 ```
 ./build-windows.sh
 ```
 
-It needs CMake and Clang, and downloads the other tools once, about 240 MB, into
-`~/.cache/localwhisper/windows-tools`, which you can delete any time.
+Copy the program into a folder of its own on the Windows PC and start it. Windows warns about an unknown
+publisher, because it is not signed: choose "More info", then "Run anyway".
 
-Copy `localwhisper.exe` into a folder of its own on the Windows PC and start it. Copy `models/` along
-with it, or it downloads the two models on its first start, 1.5 GB. Everything else on this page is
-the same there, apart from this:
+It has only been tried with Wine so far, not on a real Windows PC. If it crashes on the graphics card, put
+`use_gpu = false` in `config.toml`.
 
-- The dictation key is **Win+Space**, which then no longer switches the keyboard layout. A key that
-  another program uses is taken without asking.
-- Text is pasted with Ctrl+V.
-- Windows warns about a program from an unknown publisher, because it is not signed. Choose "More info",
-  then "Run anyway".
-- The icon may first be behind the arrow next to the clock.
-- Text does not reach the window of a program that runs as administrator. It is copied instead.
-- Commands go like `localwhisper.exe status`. The terminal does not wait for them, so the answer comes
-  after the next prompt. In PowerShell, add `| Out-Host`, and in cmd, start them with `start /wait`.
-- To see what the app has to say, start it with `localwhisper.exe 2> log.txt`.
-- Only the autostart entry, in the registry, is kept outside the folder.
+<details>
+<summary>What is different on Windows</summary>
 
-This has not been tried on a real Windows PC yet, only with Wine. If it crashes on the graphics card,
-put `use_gpu = false` in `config.toml`.
+- The dictation key is **Win+Space**, which then no longer switches the keyboard layout. A key that another
+  program uses is taken without asking.
+- The tray icon may be hidden behind the arrow next to the clock.
+- Text does not reach programs that run as administrator. It is copied instead.
+- The terminal does not wait for commands such as `localwhisper.exe status`. Add `| Out-Host` in PowerShell, or
+  start them with `start /wait` in cmd.
+- For a log, start it with `localwhisper.exe 2> log.txt`.
 
-## Requirements and limits
+</details>
 
-- Any X11 desktop, or a Wayland desktop with clipboard control and layer-shell: KDE Plasma, Hyprland,
-  Sway and similar. On Wayland it has only been tested on KDE Plasma 6.8, and the hold-to-talk key is
-  KDE-only.
-- A PC processor with AVX2 (any since about 2015) and any GPU with Vulkan drivers. Turn off
-  "Use the graphics card" for CPU only, which is much slower.
-- On Wayland, write access to `/dev/uinput`, to press the paste keys. Steam and KDE Connect both set this up.
-  Without it the text is copied and you press Ctrl+V. To allow it yourself, put this in
-  `/etc/udev/rules.d/60-uinput.rules` and reboot:
-  `KERNEL=="uinput", SUBSYSTEM=="misc", TAG+="uaccess", OPTIONS+="static_node=uinput"`
+## Development
 
-## How it works
+`cargo build` and `cargo test` are quick while you work. `cargo test -- --ignored` also runs the real models.
+`./build.sh` makes the final program and checks that it still runs on older systems.
 
-`src/` is the app: `audio` records, `stt` finds speech (Silero) and transcribes it (whisper.cpp for
-`.bin` files, transcribe.cpp for GGUF), `numbers`, `text` and `editor` clean it up (with a language model
-through llama.cpp), `insert` pastes it and restores your clipboard, `daemon` ties it together, and
-`supervisor` restarts it after a crash.
-For that last part the app runs as two processes of the same program: a tiny watcher and the app.
-`hotkey` gets the dictation key from KDE, and `x11/` has everything for X11 desktops. `settings` is the settings window (`look` is its style,
-`capture` records a new key, `pick` asks for a file), a third process that only exists while the window is open.
-`windows/` has the Windows version of each file that has the same name there.
-`models` downloads and lists the models, `hub` looks them up on Hugging Face, `gguf` looks into GGUF files, and `convert` makes them from
-safetensors.
+<details>
+<summary>Where things are in <code>src/</code></summary>
 
-The libraries in `vendor/` are copies, cut down to what this program uses:
+| Files | Job |
+|---|---|
+| `daemon`, `supervisor`, `worker` | Tie it together; restart the app after a crash; run the models |
+| `hotkey`, `keys`, `capture` | The dictation key |
+| `audio`, `hush`, `stt` | Record, mute other recordings, turn speech into text |
+| `numbers`, `text`, `editor` | Write numbers, check the text, edit it with the text model |
+| `insert` | Paste the text and restore the clipboard |
+| `settings`, `look`, `pick` | The settings window, its style, the file picker |
+| `models`, `hub`, `gguf`, `convert` | Download, look up, inspect and convert models |
+| `x11/`, `windows/` | What is different on X11 and Windows |
 
-- `llama-cpp-sys-2` has only the x86 and Vulkan code for Linux and Windows, and stores its GPU programs compressed. They
-  would otherwise take up 37 MB of the program. They are also kept ready-made in `shaders/`, because
-  compiling them takes most of the build. If you change their source, they are compiled again, which
-  needs `glslc`; `LOCALWHISPER_SAVE_SHADERS=1 ./build.sh` then stores the new ones.
-- `whisper-rs-sys` and `transcribe-cpp-sys` use the ggml library from llama.cpp instead of their own,
-  because one program can only hold one copy. Only the code for speech to text is left.
-- `gpu-headers` has only the declarations that the GPU code needs. After an update of llama.cpp, run
-  `vendor/gpu-headers/trim.py` on the full Vulkan and SPIR-V headers again.
+The libraries in `vendor/` are cut-down copies, see [vendor/README.md](vendor/README.md).
+
+</details>
 
 ## License
 
-[MIT](LICENSE). The code in `vendor/` keeps its own licenses, and the models you download have theirs.
+[MIT](LICENSE). The code in `vendor/` and the models have their own licenses.
