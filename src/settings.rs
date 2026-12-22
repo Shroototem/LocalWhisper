@@ -943,10 +943,11 @@ impl App {
             card.row("Finished text", "", |ui| {
                 let name = |method| match method {
                     Method::Paste => "Paste into the window",
+                    Method::Type => "Type it key by key",
                     Method::Copy => "Only copy it",
                 };
                 combo("method", name(insert.method)).show_ui(ui, |ui| {
-                    for method in [Method::Paste, Method::Copy] {
+                    for method in [Method::Paste, Method::Type, Method::Copy] {
                         ui.selectable_value(&mut insert.method, method, name(method));
                     }
                 });
@@ -959,6 +960,17 @@ impl App {
                 "So the next dictation follows on.",
                 &mut self.draft.text.trailing_space,
             );
+            if insert.method == Method::Type {
+                card.row(
+                    "Delay between keys",
+                    "Raise it if letters get lost.",
+                    |ui| {
+                        let delay = DragValue::new(&mut insert.type_delay_ms);
+                        ui.add(delay.range(0..=500).suffix(" ms"));
+                    },
+                );
+                return;
+            }
             card.row(
                 "Paste with",
                 if cfg!(windows) {

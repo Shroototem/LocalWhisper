@@ -1,5 +1,5 @@
 //! Puts text into whatever window has focus: fill the clipboard, press the paste keys, then put
-//! the old clipboard back.
+//! the old clipboard back. Or type it letter by letter.
 
 use crate::config::{Insert, Method};
 use crate::keys::{self, ALT, CTRL, META, SHIFT, Trigger};
@@ -58,7 +58,7 @@ impl Inserter {
     pub fn new(cfg: &Insert) -> Result<Self> {
         let keys = match cfg.method {
             Method::Copy => None,
-            Method::Paste => Some(parse_keys(&cfg.paste_keys)?),
+            Method::Paste | Method::Type => Some(parse_keys(&cfg.paste_keys)?),
         };
         Ok(Self {
             cfg: cfg.clone(),
@@ -81,6 +81,11 @@ impl Inserter {
             return copy(text);
         };
         check_window()?;
+        if self.cfg.method == Method::Type {
+            let_go_of_modifiers()?;
+            return write_out(text, Duration::from_millis(self.cfg.type_delay_ms))
+                .context("typing the text");
+        }
         let text = for_windows(text);
         if self.cfg.restore_clipboard {
             self.saved = read()
@@ -122,6 +127,26 @@ impl Inserter {
             eprintln!("restoring the clipboard: {e:#}");
         }
     }
+}
+
+fn write_out(text: &str, delay: Duration) -> Result<()> {
+    const SHIFT_KEY: u32 = 0xa0;
+    const ENTER: u32 = 0x0d;
+    for c in text.chars() {
+        match c {
+            // Enter alone sends the message in many chats.
+            '\n' => hook::press(&[
+                (SHIFT_KEY, true),
+                (ENTER, true),
+                (ENTER, false),
+                (SHIFT_KEY, false),
+            ])?,
+            _ => hook::write(c)?,
+        }
+        // Programs lose letters that come faster than this.
+        sleep(delay.max(Duration::from_millis(1)));
+    }
+    Ok(())
 }
 
 /// Plain copy that stays on the clipboard.

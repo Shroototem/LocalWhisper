@@ -1,10 +1,11 @@
 //! Puts text into whatever window has focus: fill the clipboard, press the paste keys through a
-//! virtual keyboard, then put the old clipboard back. On X11 the X server does both.
+//! virtual keyboard, then put the old clipboard back. On X11 the X server does both. Or type it key
+//! by key, see `typing`.
 
 use crate::config::{Insert, Method};
-use crate::x11;
 use crate::x11::clipboard::Which;
 use crate::x11::keyboard::Keyboard;
+use crate::{typing, x11};
 use anyhow::{Context, Result, bail, ensure};
 use evdev::uinput::VirtualDevice;
 use evdev::{AttributeSet, EventType, InputEvent, KeyCode};
@@ -49,16 +50,20 @@ impl Inserter {
     pub fn new(cfg: &Insert) -> Result<Self> {
         let keys = match cfg.method {
             Method::Copy => Keys::None,
-            Method::Paste if x11::active() => {
+            Method::Paste | Method::Type if x11::active() => {
                 let keys = parse_keys(&cfg.paste_keys)?;
                 Keys::X11(*keys.last().context("paste_keys is empty")?)
             }
-            Method::Paste => {
+            Method::Paste | Method::Type => {
                 let keys = parse_keys(&cfg.paste_keys)?;
+                let mut all: AttributeSet<_> = keys.iter().copied().collect();
+                if cfg.method == Method::Type {
+                    typing::keys().for_each(|key| all.insert(key));
+                }
                 let device = VirtualDevice::builder()
                     .and_then(|b| {
                         b.name("LocalWhisper virtual keyboard")
-                            .with_keys(&keys.iter().copied().collect::<AttributeSet<_>>())?
+                            .with_keys(&all)?
                             .build()
                     })
                     .context("cannot open /dev/uinput, so text can only be copied (see README)")?;
@@ -82,6 +87,18 @@ impl Inserter {
 
     /// Follow up with [`Self::restore_clipboard`].
     pub fn insert(&mut self, text: &str) -> Result<()> {
+        if self.cfg.method == Method::Type {
+            let delay = Duration::from_millis(self.cfg.type_delay_ms);
+            let typed = match &mut self.keys {
+                Keys::None => false,
+                Keys::Device(device, _) => typing::write(device, text, delay)?,
+                Keys::X11(_) => Keyboard::open()?.write(text, delay)?,
+            };
+            if typed {
+                return Ok(());
+            }
+            // The keyboard lacks a letter. Pasting still gets the text there.
+        }
         let (device, keys) = match &mut self.keys {
             Keys::None => return copy(text),
             Keys::Device(device, keys) => (device, keys),

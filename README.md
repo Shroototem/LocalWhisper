@@ -38,6 +38,8 @@ Everything is in one window, and changes apply at once.
   key, it does nothing else. If another program uses it, LocalWhisper borrows it and gives it back later.
 - **AI editing:** removes filler words and applies spoken corrections. English only. If an edit looks
   broken, you get what the voice model heard instead. That check is looser with your own system prompt.
+- **Finished text:** paste it, type it key by key for windows that do not take a paste, or only copy it. You
+  can set the delay between keys. On Linux, text with a letter that your keyboard lacks is pasted instead.
 - **System prompt and examples:** tell and show the text model how to edit. Each example is a `Said:` line
   and a `Written:` line. "Reset" brings back the originals.
 

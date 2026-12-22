@@ -35,7 +35,7 @@ max_minutes = 15
 [text]
 # Let a small local language model tidy each transcript and apply spoken corrections, such as
 # "meet at 2, actually scratch that, at 3". Nothing leaves this machine. English only.
-# false = insert exactly what the voice model heard.
+# false = insert what the voice model heard. English numbers are written as digits either way.
 ai_editing = true
 # The text model that does it: a file in models/, see `localwhisper models`. Any GGUF chat model
 # works. If it needs its own instructions, put them in a .txt file with the same name next to it.
@@ -49,10 +49,14 @@ examples = "auto"
 trailing_space = true
 
 [insert]
-# "paste" puts text in the focused window. "copy" only fills the clipboard.
+# "paste" puts text in the focused window. "type" types it there key by key, for windows that do not
+# take a paste. "copy" only fills the clipboard.
 method = "paste"
 # Shift+Insert works in terminals as well as normal apps. Alternative: "Ctrl+V".
 paste_keys = "Shift+Insert"
+# With method = "type": the time from one key to the next (milliseconds). More helps programs that lose
+# letters.
+type_delay_ms = 5
 # Put your previous clipboard back afterwards.
 restore_clipboard = true
 

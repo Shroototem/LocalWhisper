@@ -10,7 +10,7 @@ use windows::Win32::System::Threading::{
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP,
-    MAPVK_VK_TO_VSC, MapVirtualKeyW, SendInput, VIRTUAL_KEY,
+    KEYEVENTF_UNICODE, MAPVK_VK_TO_VSC, MapVirtualKeyW, SendInput, VIRTUAL_KEY,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CallNextHookEx, GetMessageW, HHOOK, KBDLLHOOKSTRUCT, LLKHF_EXTENDED, MSG, MSLLHOOKSTRUCT,
@@ -194,8 +194,34 @@ pub fn press(steps: &[(u32, bool)]) -> Result<()> {
             }
         })
         .collect();
+    send(&inputs)
+}
+
+/// Type a letter, whether the keyboard has it or not.
+pub fn write(c: char) -> Result<()> {
+    let mut units = [0; 2];
+    let units = c.encode_utf16(&mut units).iter();
+    let inputs: Vec<INPUT> = units
+        .flat_map(|unit| [Default::default(), KEYEVENTF_KEYUP].map(|flags| (*unit, flags)))
+        .map(|(unit, flags)| INPUT {
+            r#type: INPUT_KEYBOARD,
+            Anonymous: INPUT_0 {
+                ki: KEYBDINPUT {
+                    wVk: VIRTUAL_KEY(0),
+                    wScan: unit,
+                    dwFlags: KEYEVENTF_UNICODE | flags,
+                    time: 0,
+                    dwExtraInfo: OURS,
+                },
+            },
+        })
+        .collect();
+    send(&inputs)
+}
+
+fn send(inputs: &[INPUT]) -> Result<()> {
     // SAFETY: the inputs are complete, and their size is right.
-    let sent = unsafe { SendInput(&inputs, size_of::<INPUT>() as i32) };
+    let sent = unsafe { SendInput(inputs, size_of::<INPUT>() as i32) };
     if sent as usize != inputs.len() {
         return Err(windows::core::Error::from_thread()).context("Windows blocked the key press");
     }

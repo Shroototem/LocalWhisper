@@ -1,7 +1,8 @@
 //! Presses keys through the X server, which needs no permission for /dev/uinput.
 
-use super::{Layout, connect};
+use super::{LOCK_MASK, Layout, connect};
 use crate::keys::{self, Trigger};
+use crate::typing;
 use anyhow::{Context, Result, bail};
 use std::sync::Mutex;
 use std::thread::sleep;
@@ -38,14 +39,7 @@ impl Keyboard {
     /// Press a combination such as "Shift+Insert". `position` is where its main key is on a US
     /// keyboard.
     pub fn press(&self, combo: &str, position: u8) -> Result<()> {
-        // Anything the user still holds would make another shortcut of it.
-        for _ in 0..100 {
-            let state = self.conn.query_pointer(self.root)?.reply()?.mask;
-            if self.layout.held(state.into()) == 0 {
-                break;
-            }
-            sleep(Duration::from_millis(20));
-        }
+        self.wait_released()?;
         let (modifiers, Trigger::Key(code)) = keys::parse(combo)? else {
             bail!("\"{combo}\" in paste_keys is a mouse button");
         };
@@ -74,6 +68,44 @@ impl Keyboard {
             sleep(Duration::from_millis(8));
         }
         Ok(())
+    }
+
+    /// Type text key by key. Says whether it did: without some letter on the keyboard, it types
+    /// nothing.
+    pub fn write(&self, text: &str, delay: Duration) -> Result<bool> {
+        let state = self.wait_released()?;
+        let (second, caps_lock) = (state >> 13 & 3 == 1, state & LOCK_MASK != 0);
+        let spot = |c| self.layout.spot(c, second, caps_lock);
+        let Some(strokes) = typing::strokes(text, spot) else {
+            return Ok(false);
+        };
+        typing::run(&strokes, delay, |keys, hold| {
+            let _pressing = PRESSING.lock().unwrap();
+            for key in keys {
+                self.send(KEY_PRESS_EVENT, *key as u8)?;
+            }
+            sleep(hold);
+            for key in keys.iter().rev() {
+                self.send(KEY_RELEASE_EVENT, *key as u8)?;
+            }
+            Ok(())
+        })
+        .context("typing the text")?;
+        Ok(true)
+    }
+
+    /// Anything the user still holds would make a shortcut of what is pressed here. Returns what is
+    /// down or locked then.
+    fn wait_released(&self) -> Result<u16> {
+        let mut state = 0;
+        for _ in 0..100 {
+            state = self.conn.query_pointer(self.root)?.reply()?.mask.into();
+            if self.layout.held(state) == 0 {
+                break;
+            }
+            sleep(Duration::from_millis(20));
+        }
+        Ok(state)
     }
 
     fn send(&self, event: u8, key: u8) -> Result<()> {

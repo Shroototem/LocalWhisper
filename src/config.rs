@@ -83,6 +83,7 @@ pub struct Text {
 #[serde(rename_all = "lowercase")]
 pub enum Method {
     Paste,
+    Type,
     Copy,
 }
 
@@ -91,6 +92,7 @@ pub enum Method {
 pub struct Insert {
     pub method: Method,
     pub paste_keys: String,
+    pub type_delay_ms: u64,
     pub restore_clipboard: bool,
 }
 

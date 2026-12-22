@@ -131,6 +131,43 @@ impl Layout {
         Vec::new()
     }
 
+    /// The keys to hold down together to type this, the modifiers first. `second` for the second
+    /// layout.
+    fn spot(&self, c: char, second: bool, caps_lock: bool) -> Option<Vec<u16>> {
+        const SHIFT_KEY: u32 = 0xffe1;
+        const ALT_GR_KEY: u32 = 0xfe03;
+        let key = |sym| self.find(sym).first().map(|(code, _)| u16::from(*code));
+        if c == '\n' {
+            // Enter alone sends the message in many chats.
+            return Some(vec![key(SHIFT_KEY)?, key(0xff0d)?]);
+        }
+        let gives = |&sym: &u32| {
+            !(0xff80..=0xffbf).contains(&sym)
+                && xkbcommon::xkb::keysym_to_utf32(sym.into()) == c as u32
+        };
+        let (plain, level3) = if second { (2, 6) } else { (0, 4) };
+        let columns = [
+            (plain, false, false),
+            (plain + 1, true, false),
+            (level3, false, true),
+            (level3 + 1, true, true),
+        ];
+        columns.into_iter().find_map(|(column, shift, alt_gr)| {
+            let mut rows = self.syms.chunks(self.width.max(1));
+            let row = rows.position(|row| row.get(column).is_some_and(gives))?;
+            let mut keys = Vec::new();
+            // Caps Lock turns Shift around, but only for letters.
+            if shift != (caps_lock && c.is_alphabetic()) {
+                keys.push(key(SHIFT_KEY)?);
+            }
+            if alt_gr {
+                keys.push(key(ALT_GR_KEY)?);
+            }
+            keys.push(u16::from(self.first) + row as u16);
+            Some(keys)
+        })
+    }
+
     /// What a key that was just pressed gives, and the modifiers that count with it.
     fn pressed(&self, code: u8, state: u16) -> (u32, i32) {
         let row = self.meanings(code);

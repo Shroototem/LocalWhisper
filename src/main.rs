@@ -38,6 +38,8 @@ mod stt;
 mod supervisor;
 mod text;
 mod tray;
+#[cfg(target_os = "linux")]
+mod typing;
 #[cfg(windows)]
 mod windows;
 mod worker;
