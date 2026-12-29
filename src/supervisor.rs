@@ -31,7 +31,6 @@ pub fn run() -> Result<i32> {
         if let Err(e) = hotkey::release_stale() {
             eprintln!("freeing the shortcuts: {e:#}");
         }
-        hush::release_stale();
         crashes.retain(|t| t.elapsed() < CRASH_WINDOW);
         crashes.push(Instant::now());
         if crashes.len() >= MAX_CRASHES {
@@ -39,6 +38,10 @@ pub fn run() -> Result<i32> {
                 "LocalWhisper keeps crashing",
                 &format!("It has been stopped ({status})."),
             );
+            // Otherwise the new process does this when it starts.
+            hush::release_stale();
+            #[cfg(target_os = "linux")]
+            hush::wait();
             return Ok(1);
         }
         daemon::notify(

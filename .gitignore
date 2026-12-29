@@ -4,4 +4,5 @@
 /localwhisper.exe
 /config.toml
 /borrowed.json
+/hushed.json
 /history.jsonl

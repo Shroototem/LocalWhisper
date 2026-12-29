@@ -44,12 +44,18 @@ pub fn socket() -> PathBuf {
     runtime().join("localwhisper.sock")
 }
 
-/// Other apps' recordings that are muted during a dictation, see hush.rs.
+/// Other apps that are muted during a dictation, see hush.rs. On Linux not in the runtime folder: the
+/// sound server remembers the mute across a reboot, so this has to survive one too.
+#[cfg(target_os = "linux")]
+pub fn hushed() -> PathBuf {
+    root().join("hushed.json")
+}
+
+#[cfg(windows)]
 pub fn hushed() -> PathBuf {
     runtime().join("localwhisper-hushed.json")
 }
 
-/// On Linux it is emptied at logout, like the sound server's own state.
 fn runtime() -> PathBuf {
     std::env::var_os("XDG_RUNTIME_DIR")
         .map(PathBuf::from)

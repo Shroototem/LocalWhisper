@@ -222,6 +222,8 @@ pub fn run(cfg: Config) -> Result<()> {
     // A dictation that is still being worked on is dropped: quitting does not wait.
     insert::let_go();
     socket::close();
+    #[cfg(target_os = "linux")]
+    hush::wait();
     Ok(())
 }
 

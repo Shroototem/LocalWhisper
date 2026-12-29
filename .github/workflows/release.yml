@@ -1,0 +1,119 @@
+# Builds LocalWhisper for Linux and Windows and puts both on GitHub as a release.
+#
+# To release: set `version` in Cargo.toml, commit and push it, then push a tag with the same number:
+#     git tag v0.1.0 && git push origin v0.1.0
+#
+# "Run workflow" on the Actions page builds both without a release. They are then at the bottom of that run.
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  version:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    outputs:
+      number: ${{ steps.read.outputs.number }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Read the version
+        id: read
+        run: |
+          number=$(grep -m1 '^version = ' Cargo.toml | cut -d'"' -f2)
+          if [ "$GITHUB_REF_TYPE" = tag ] && [ "$GITHUB_REF_NAME" != "v$number" ]; then
+              echo "::error::The tag is $GITHUB_REF_NAME, but the version in Cargo.toml is $number."
+              exit 1
+          fi
+          echo "number=$number" >> "$GITHUB_OUTPUT"
+
+  linux:
+    needs: version
+    runs-on: ubuntu-26.04
+    timeout-minutes: 60
+    env:
+      VERSION: ${{ needs.version.outputs.number }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Install libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+              libasound2-dev libclang-dev libvulkan-dev libxkbcommon-dev
+      # The same version as in build-windows.sh.
+      - name: Install Rust
+        run: |
+          rustup toolchain install 1.100.1 --profile minimal
+          rustup default 1.100.1
+      - name: Test
+        run: cargo test --release
+      - name: Build
+        run: ./build.sh
+      - name: Pack
+        run: |
+          mkdir LocalWhisper
+          cp localwhisper LICENSE LocalWhisper/
+          tar -czf "localwhisper-$VERSION-linux-x86_64.tar.gz" LocalWhisper
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: linux
+          path: localwhisper-*.tar.gz
+          if-no-files-found: error
+
+  windows:
+    needs: version
+    # Built on Linux, like on your own PC. build-windows.sh downloads the compilers it needs.
+    runs-on: ubuntu-26.04
+    timeout-minutes: 60
+    env:
+      VERSION: ${{ needs.version.outputs.number }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Install libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libclang-dev
+      - name: Build
+        run: |
+          # Nobody else is using this machine, so take all of it.
+          export CARGO_BUILD_JOBS=$(nproc) CMAKE_BUILD_PARALLEL_LEVEL=$(nproc)
+          ./build-windows.sh
+      - name: Pack
+        run: |
+          mkdir LocalWhisper
+          cp localwhisper.exe LICENSE LocalWhisper/
+          zip -r "localwhisper-$VERSION-windows-x86_64.zip" LocalWhisper
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: windows
+          path: localwhisper-*.zip
+          if-no-files-found: error
+
+  release:
+    if: github.ref_type == 'tag'
+    needs: [version, linux, windows]
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    env:
+      VERSION: ${{ needs.version.outputs.number }}
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          merge-multiple: true
+      - name: Publish
+        run: |
+          gh release create "$GITHUB_REF_NAME" --verify-tag --generate-notes \
+              --title "LocalWhisper $VERSION" localwhisper-*
