@@ -44,18 +44,18 @@ jobs:
       VERSION: ${{ needs.version.outputs.number }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - name: Install libraries
+      - &libraries
+        name: Install libraries
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
               libasound2-dev libclang-dev libvulkan-dev libxkbcommon-dev
       # The same version as in build-windows.sh.
-      - name: Install Rust
+      - &rust
+        name: Install Rust
         run: |
           rustup toolchain install 1.100.1 --profile minimal
           rustup default 1.100.1
-      - name: Test
-        run: cargo test --release
       - name: Build
         run: ./build.sh
       - name: Pack
@@ -68,6 +68,18 @@ jobs:
           name: linux
           path: localwhisper-*.tar.gz
           if-no-files-found: error
+
+  # On its own, because the tests need all of the code compiled in another way than the program does.
+  test:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - *libraries
+      - *rust
+      # Making the libraries fast takes minutes, and the tests only take a moment.
+      - name: Test
+        run: cargo test --config 'profile.dev.package."*".opt-level=0'
 
   windows:
     needs: version
@@ -100,7 +112,7 @@ jobs:
 
   release:
     if: github.ref_type == 'tag'
-    needs: [version, linux, windows]
+    needs: [version, linux, test, windows]
     runs-on: ubuntu-26.04
     timeout-minutes: 10
     permissions:
