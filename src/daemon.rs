@@ -655,6 +655,11 @@ impl Daemon {
                 let (setting, value) = change.split_once(' ').context("nothing to set")?;
                 self.set(setting, value)?;
             }
+            // From guard.rs.
+            #[cfg(target_os = "linux")]
+            ("key", "down") => self.key(Key::Down),
+            #[cfg(target_os = "linux")]
+            ("key", "up") => self.key(Key::Up),
             ("holder", key) => {
                 let hotkeys = self.hotkeys.as_ref();
                 let holder = hotkeys.map(|h| h.holder(key)).transpose()?.flatten();

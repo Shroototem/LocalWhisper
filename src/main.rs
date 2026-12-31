@@ -12,6 +12,8 @@ mod daemon;
 mod desktop;
 mod editor;
 mod gguf;
+#[cfg(target_os = "linux")]
+mod guard;
 mod history;
 #[cfg_attr(windows, path = "windows/hotkey.rs")]
 mod hotkey;
@@ -312,6 +314,14 @@ fn run() -> Result<()> {
     #[cfg(windows)]
     if std::env::args_os().len() > 1 {
         windows::use_terminal();
+    }
+    // By KDE, see guard.rs.
+    #[cfg(target_os = "linux")]
+    if std::env::args_os()
+        .nth(1)
+        .is_some_and(|arg| arg == "keyboard")
+    {
+        return guard::run();
     }
     let Some((command, value)) = parse(std::env::args_os().skip(1)) else {
         if !supervisor::is_child() {

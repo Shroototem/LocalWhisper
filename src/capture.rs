@@ -5,9 +5,10 @@
 //! connection, and asks KDE to hold its shortcuts back meanwhile. X11 has its own way, in x11/.
 
 use crate::keys::{self, ALT, CTRL, META, Pressed, SHIFT};
-use crate::x11;
+use crate::{guard, x11};
 use anyhow::{Context, Result, bail};
 use raw_window_handle::{HasDisplayHandle, HasWindowHandle, RawDisplayHandle, RawWindowHandle};
+use std::os::fd::OwnedFd;
 use wayland_backend::client::{Backend, ObjectId};
 use wayland_client::globals::{GlobalListContents, registry_queue_init};
 use wayland_client::protocol::{wl_keyboard, wl_pointer, wl_registry, wl_seat, wl_surface};
@@ -62,6 +63,7 @@ pub struct Wayland {
     inhibitor: Option<Inhibitor>,
     keyboard: wl_keyboard::WlKeyboard,
     pointer: wl_pointer::WlPointer,
+    guarded: bool,
 }
 
 struct State {
@@ -102,6 +104,8 @@ impl Wayland {
         let keyboard = seat.get_keyboard(&qh, ());
         let pointer = seat.get_pointer(&qh, ());
         let manager: Result<Manager, _> = globals.bind(&qh, 1..=1, ());
+        // It would keep the current dictation key from this window too.
+        let guarded = guard::release().unwrap_or(false);
         let inhibitor = manager
             .ok()
             .map(|m| m.inhibit_shortcuts(&surface, &seat, &qh, ()));
@@ -118,6 +122,7 @@ impl Wayland {
             inhibitor,
             keyboard,
             pointer,
+            guarded,
         })
     }
 
@@ -140,21 +145,15 @@ impl Drop for Wayland {
             self.pointer.release();
         }
         let _ = self.conn.flush();
+        if self.guarded {
+            let _ = guard::set_up();
+        }
     }
 }
 
 impl State {
     fn modifiers(&self) -> i32 {
-        let Some(xkb) = &self.xkb else { return 0 };
-        let held = [
-            (xkb::MOD_NAME_SHIFT, SHIFT),
-            (xkb::MOD_NAME_CTRL, CTRL),
-            (xkb::MOD_NAME_ALT, ALT),
-            (xkb::MOD_NAME_LOGO, META),
-        ];
-        held.iter()
-            .filter(|(name, _)| xkb.mod_name_is_active(name, xkb::STATE_MODS_EFFECTIVE))
-            .fold(0, |all, (_, flag)| all | flag)
+        self.xkb.as_ref().map_or(0, modifiers)
     }
 
     fn down(&mut self, input: Input, name: String) {
@@ -173,16 +172,8 @@ impl State {
 
     fn key_down(&mut self, key: u32) {
         let Some(xkb) = &self.xkb else { return };
-        let code = xkb::Keycode::new(key + 8);
-        let sym = xkb.key_get_one_sym(code);
-        let mut modifiers = self.modifiers();
-        // Shift makes "!" out of "1", and KDE then expects "!". Letters keep the Shift.
-        let shift = xkb.get_keymap().mod_get_index(xkb::MOD_NAME_SHIFT);
-        let is_letter = char::from_u32(xkb::keysym_to_utf32(sym)).is_some_and(char::is_alphabetic);
-        if xkb.mod_index_is_consumed(code, shift) && !is_letter {
-            modifiers &= !SHIFT;
-        }
-        match sym.raw() {
+        let (sym, modifiers) = pressed(xkb, key);
+        match sym {
             ESC => self.now = Pressed::Cancelled,
             sym if is_modifier(sym) => {}
             sym => match keys::name_of(sym) {
@@ -191,6 +182,40 @@ impl State {
             },
         }
     }
+}
+
+/// What a key that was just pressed gives, and the modifiers that count with it.
+pub fn pressed(xkb: &xkb::State, key: u32) -> (u32, i32) {
+    let code = xkb::Keycode::new(key + 8);
+    let sym = xkb.key_get_one_sym(code);
+    let mut modifiers = modifiers(xkb);
+    // Shift makes "!" out of "1", and KDE then expects "!". Letters keep the Shift.
+    let shift = xkb.get_keymap().mod_get_index(xkb::MOD_NAME_SHIFT);
+    let is_letter = char::from_u32(xkb::keysym_to_utf32(sym)).is_some_and(char::is_alphabetic);
+    if xkb.mod_index_is_consumed(code, shift) && !is_letter {
+        modifiers &= !SHIFT;
+    }
+    (sym.raw(), modifiers)
+}
+
+fn modifiers(xkb: &xkb::State) -> i32 {
+    let held = [
+        (xkb::MOD_NAME_SHIFT, SHIFT),
+        (xkb::MOD_NAME_CTRL, CTRL),
+        (xkb::MOD_NAME_ALT, ALT),
+        (xkb::MOD_NAME_LOGO, META),
+    ];
+    held.iter()
+        .filter(|(name, _)| xkb.mod_name_is_active(name, xkb::STATE_MODS_EFFECTIVE))
+        .fold(0, |all, (_, flag)| all | flag)
+}
+
+pub fn keymap(fd: OwnedFd, size: u32) -> Option<xkb::Keymap> {
+    let context = xkb::Context::new(xkb::CONTEXT_NO_FLAGS);
+    let (format, flags) = (xkb::KEYMAP_FORMAT_TEXT_V1, xkb::KEYMAP_COMPILE_NO_FLAGS);
+    // SAFETY: the compositor hands out a valid keymap file.
+    let keymap = unsafe { xkb::Keymap::new_from_fd(&context, fd, size as usize, format, flags) };
+    keymap.ok().flatten()
 }
 
 /// Shift, Ctrl, Alt, Meta and the third-level keys. Caps Lock can be a shortcut.
@@ -212,18 +237,7 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for State {
         }
         match event {
             wl_keyboard::Event::Keymap { fd, size, .. } => {
-                let context = xkb::Context::new(xkb::CONTEXT_NO_FLAGS);
-                // SAFETY: the compositor hands out a valid keymap file.
-                let keymap = unsafe {
-                    xkb::Keymap::new_from_fd(
-                        &context,
-                        fd,
-                        size as usize,
-                        xkb::KEYMAP_FORMAT_TEXT_V1,
-                        xkb::KEYMAP_COMPILE_NO_FLAGS,
-                    )
-                };
-                this.xkb = keymap.ok().flatten().map(|k| xkb::State::new(&k));
+                this.xkb = keymap(fd, size).map(|k| xkb::State::new(&k));
             }
             wl_keyboard::Event::Modifiers {
                 mods_depressed,

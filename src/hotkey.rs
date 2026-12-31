@@ -5,7 +5,10 @@
 //! KDE has no shortcuts for mouse buttons, but it can turn a button into a key. The dictation
 //! button becomes F19, and F19 the shortcut. That, and any shortcut taken over from another
 //! program, is only borrowed: `borrowed.json` says what to put back.
+//!
+//! While a program like a remote desktop holds back all shortcuts, guard.rs tells us about the key.
 
+use crate::guard;
 use crate::keys::{self, Key, Trigger};
 use crate::paths;
 use crate::x11;
@@ -29,7 +32,7 @@ const PRESENT: u32 = 2;
 const NO_AUTOLOADING: u32 = 4;
 const ESCAPE: i32 = 0x0100_0000;
 /// What a mouse button is turned into. Hardly any keyboard has it, but every layout knows it.
-const STAND_IN: (&str, i32) = ("F19", 0x0100_0042);
+pub const STAND_IN: (&str, i32) = ("F19", 0x0100_0042);
 
 /// KDE's own spelling of a list of shortcuts, each of up to four key codes.
 type Shortcuts = Vec<(Vec<i32>,)>;
@@ -139,6 +142,9 @@ impl Kde {
             .build();
         let signals = MessageIterator::for_match_rule(rule, &conn, Some(64))
             .context("listening for the shortcut")?;
+        if let Err(e) = guard::set_up() {
+            eprintln!("programs that hold back shortcuts will get the dictation key: {e:#}");
+        }
         std::thread::spawn(move || {
             for msg in signals.flatten() {
                 let Ok((_, action, _)) = msg.body().deserialize::<(String, String, i64)>() else {
@@ -187,7 +193,7 @@ impl Kde {
                 3 => "MiddleButton".to_string(),
                 n => format!("ExtraButton{}", n - 3),
             };
-            let before = button_setting(&button)?;
+            let before = setting(&place(&button))?;
             borrowed.button = Some((button, before));
         }
         if borrowed.shortcuts.is_empty() && borrowed.button.is_none() {
@@ -203,7 +209,7 @@ impl Kde {
                     .call::<_, _, ()>("setForeignShortcutKeys", &(action, left))?;
             }
             if let Some((button, _)) = &borrowed.button {
-                set_button(button, Some(&format!("Key,{}", STAND_IN.0)))?;
+                set(&place(button), Some(&format!("Key,{}", STAND_IN.0)))?;
             }
             self.grab(key, code)
         };
@@ -247,7 +253,7 @@ impl Kde {
                     .call::<_, _, ()>("setForeignShortcutKeys", &(action, had))?;
             }
             if let Some((button, before)) = &borrowed.button {
-                set_button(button, before.as_deref())?;
+                set(&place(button), before.as_deref())?;
             }
             Ok(std::fs::remove_file(&file)?)
         };
@@ -281,6 +287,7 @@ impl Kde {
     }
 
     fn release(&self) {
+        let _ = guard::release();
         let _ = self.grab_escape(false);
         // Being inactive is not enough: KDE would still list the key as ours.
         let _ = self.set(&DICTATE, 0);
@@ -303,32 +310,31 @@ pub fn release_stale() -> Result<()> {
     Ok(())
 }
 
-/// The program's setting for one mouse button in KDE.
-fn button_setting(button: &str) -> Result<Option<String>> {
-    let out = kde_config("kreadconfig6", button)
+/// Where KDE keeps what one mouse button is turned into.
+fn place(button: &str) -> String {
+    format!("--file kcminputrc --group ButtonRebinds --group Mouse --key {button}")
+}
+
+/// One of KDE's settings.
+pub fn setting(place: &str) -> Result<Option<String>> {
+    let out = Command::new("kreadconfig6")
+        .args(place.split(' '))
         .output()
-        .context("mouse buttons need kreadconfig6 from KDE")?;
+        .context("this needs kreadconfig6 from KDE")?;
     let value = String::from_utf8_lossy(&out.stdout).trim().to_string();
     Ok((!value.is_empty()).then_some(value))
 }
 
-fn set_button(button: &str, value: Option<&str>) -> Result<()> {
-    let mut command = kde_config("kwriteconfig6", button);
-    command.arg("--notify");
+pub fn set(place: &str, value: Option<&str>) -> Result<()> {
+    let mut command = Command::new("kwriteconfig6");
+    command.args(place.split(' ')).arg("--notify");
     match value {
         Some(value) => command.arg(value),
         None => command.args(["--delete", ""]),
     };
     let status = command
         .status()
-        .context("mouse buttons need kwriteconfig6 from KDE")?;
-    ensure!(status.success(), "KDE did not accept the mouse button");
+        .context("this needs kwriteconfig6 from KDE")?;
+    ensure!(status.success(), "KDE did not accept the setting");
     Ok(())
-}
-
-fn kde_config(program: &str, button: &str) -> Command {
-    let mut command = Command::new(program);
-    command.args(["--file", "kcminputrc", "--group", "ButtonRebinds"]);
-    command.args(["--group", "Mouse", "--key", button]);
-    command
 }

@@ -1,10 +1,17 @@
 //! Everything lives in one portable folder: the one holding `models/`.
 
 use std::path::PathBuf;
+use std::sync::OnceLock;
 
 /// `$LOCALWHISPER_HOME`, else the nearest folder above the executable that contains `models/`,
-/// else the executable's own folder.
+/// else the executable's own folder. Found once, because a running program that is replaced by a new
+/// build no longer knows where it is.
 pub fn root() -> PathBuf {
+    static ROOT: OnceLock<PathBuf> = OnceLock::new();
+    ROOT.get_or_init(find_root).clone()
+}
+
+fn find_root() -> PathBuf {
     if let Some(home) = std::env::var_os("LOCALWHISPER_HOME") {
         return home.into();
     }
