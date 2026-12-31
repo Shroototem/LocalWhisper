@@ -23,11 +23,10 @@ use std::time::{Duration, Instant};
 
 /// The Utter model was trained on exactly this text, including the final newline.
 const SYSTEM: &str = include_str!("editor_prompt.txt");
-/// The same goes for the Muesli models.
+/// The Muesli models were trained on this too, except for what it says about answers and commands.
+/// They get no examples: with even one, they turn "git commit and push" into a command and write
+/// parts of the example into other texts.
 const MUESLI: &str = include_str!("editor_prompt_muesli.txt");
-/// What the Muesli models get wrong without an example. Never let these turn words into digits: then
-/// the models mix up numbers. `numbers` does that before.
-const MUESLI_EXAMPLES: &str = include_str!("editor_examples_muesli.txt");
 /// For any other model, with examples, because those tend to answer what they should only tidy.
 const GENERAL: &str = include_str!("editor_prompt_general.txt");
 const EXAMPLES: &str = include_str!("editor_examples_general.txt");
@@ -194,7 +193,6 @@ pub fn instructions(file: &str) -> Style {
         Err(_) if file.contains("utter-dictation-cleanup") => trained(SYSTEM.into()),
         Err(_) if file.contains("muesli") => Style {
             joined: true,
-            examples: MUESLI_EXAMPLES.into(),
             ..trained(MUESLI.into())
         },
         Err(_) => Style {
@@ -531,8 +529,7 @@ fn chat_formats() {
     // Instructions and text in one message, as the Muesli models were trained.
     let muesli = instructions("lfm25-muesli-v12-Q4_K_M.gguf");
     let (before, after) = around(template, &muesli).unwrap();
-    assert!(before.starts_with(&format!("<user>{}\n\nUm, see you", MUESLI.trim())));
-    assert!(before.ends_with("<assistant>The code is 7 3 3 6.<user>"));
+    assert_eq!(before, format!("<user>{}\n\n", MUESLI.trim()));
     assert_eq!(after, "<assistant>");
     // The examples have replies, which some templates mark.
     let (before, _) = around(template, &instructions("any.gguf")).unwrap();
